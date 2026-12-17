@@ -124,6 +124,10 @@ test('ops: checking your log against what happened', async () => {
   assert.ok(!checkQso({ ...q }, []).check.valid)
   assert.ok(checkQso({ ...q, sent: '339', rcvd: '599' }, [q]).check.note.includes('swapped'))
   assert.deepEqual(checkQso({ ...q, name: '', qth: '' }, [{ ...q, name: '', qth: '' }]).check.wrong, {}) // quick QSO: nothing to copy
+  const heBusted = { ...q, you: 'VK4AL' }
+  assert.ok(!checkQso(q, [heBusted], 'vk4ale').check.valid) // they logged your call wrong
+  assert.ok(checkQso(q, [{ ...q, you: 'VK4ALE' }], 'VK4ALE').check.valid)
+  assert.ok(checkQso(q, [heBusted]).check.valid) // no call set: can't tell
 })
 
 test('ops: call area, city and name fit together', async () => {

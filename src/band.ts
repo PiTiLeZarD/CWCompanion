@@ -423,8 +423,8 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
         const plan = plans[style]
         if (o.bye || next >= plan.length) {
           await say(s, sent === bye ? 'E E' : msg.lastBye(s, you(), name))
-          trace(`${s.call} logged the QSO`)
-          q.status = 'logged'
+          trace(`${s.call} logged the QSO with ${s.you}`)
+          Object.assign(q, { status: 'logged', you: s.you })
           return
         }
         sent = plan[next++]
@@ -569,8 +569,8 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
           continue
         }
         await say(s, msg.potaTu(s))
-        q.status = 'logged'
-        trace(`${s.call} logged you`)
+        Object.assign(q, { status: 'logged', you: s.you })
+        trace(`${s.call} logged you as ${s.you}`)
         return true
       }
       return false
@@ -633,8 +633,8 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
       if (!q.sent) return trace(`${s.call} never got a report from you`)
       const reply = msg.potaHunterReply(r)
       await say(s, reply)
-      q.status = 'logged'
-      trace(`${s.call} logged you`)
+      Object.assign(q, { status: 'logged', you: myCall })
+      trace(`${s.call} logged you as ${myCall}`)
       const o = await waitUser(s, 10_000) // done, unless you ask again
       if (o?.agn) await say(s, reply)
     } finally {

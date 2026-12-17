@@ -32,7 +32,7 @@ const clampVfo = (p: BandPlan, f: number) => Math.min(p.hi, Math.max(p.lo, Math.
 const load = <T,>(key: string, fallback: T): T => ({ ...fallback, ...JSON.parse(localStorage.getItem(key) ?? '{}') })
 
 export default function Radio({ pitch }: { pitch: number }) {
-  const [cfg, setCfg] = useState(() => load('radio', { band: '40m', grid: '', watts: 5, width: 500, step: 10, scratch: false, decoder: false, park: '' }))
+  const [cfg, setCfg] = useState(() => load('radio', { band: '40m', grid: '', watts: 5, width: 500, step: 10, scratch: false, decoder: false, park: '', call: '' }))
   const plan = BANDS.find(b => b.name === cfg.band) ?? BANDS[2]
   const [vfo, setVfo] = useState(() => clampVfo(plan, plan.lo + (plan.hi - plan.lo) * 0.3))
   const [width, setWidth] = useState(cfg.width)
@@ -204,14 +204,14 @@ export default function Radio({ pitch }: { pitch: number }) {
   function logIt() {
     const e = Object.fromEntries(Object.entries(entry).map(([k, v]) => [k, v.trim().toUpperCase()])) as LogFields
     if (!e.call) return
-    const { q, check } = checkQso(e, qsos.current)
+    const { q, check } = checkQso(e, qsos.current, cfg.call)
     const iso = new Date().toISOString()
     setLog(l => [{ ...e, utc: iso.slice(11, 16), date: iso.slice(0, 10), band: plan.name, freq: vfo, truth: q, check, myPark: cfg.park || undefined }, ...l])
     setEntry(blank)
   }
   // your entry, and if it was wrong, what it should have been
   // checked live against the QSO it matched, so logging mid-QSO updates once it ends
-  const checkOf = (q: (typeof log)[number]) => (q.truth ? checkQso(q, [q.truth]).check : q.check)
+  const checkOf = (q: (typeof log)[number]) => (q.truth ? checkQso(q, [q.truth], cfg.call).check : q.check)
   // POTA: 10 valid QSOs from the park in one UTC day; the same call twice on one band is a dupe
   const activation = (park: string) => {
     const today = new Date().toISOString().slice(0, 10)
@@ -236,6 +236,10 @@ export default function Radio({ pitch }: { pitch: number }) {
   return (
     <section className="radio">
       <div className="station-cfg">
+        <label title="Checks your log: a QSO where they copied your call wrong isn't valid">
+          My call
+          <input value={cfg.call} placeholder="VK4ABC" size={8} onChange={e => setCfg({ ...cfg, call: e.target.value.trim().toUpperCase() })} />
+        </label>
         <label>
           My grid
           <input

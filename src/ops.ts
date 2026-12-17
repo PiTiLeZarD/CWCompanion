@@ -213,7 +213,7 @@ export type Over = ReturnType<typeof parseOver>
 
 export type LogFields = { call: string; sent: string; rcvd: string; name: string; qth: string; park?: string } // park: theirs, when you hunt them
 /** What really happened: what they sent you (rcvd), what they copied from you (sent), and whether they logged you. */
-export type Qso = LogFields & { status: 'open' | 'logged' | 'abandoned'; wpm?: number } // wpm: their speed when the QSO started
+export type Qso = LogFields & { status: 'open' | 'logged' | 'abandoned'; wpm?: number; you?: string } // wpm: their speed when the QSO started; you: your call as they logged it
 /** wrong: the true value of every field you got wrong ('—' when there was none). */
 export type Check = { valid: boolean; note: string; wrong: Partial<LogFields> }
 
@@ -224,15 +224,18 @@ const norm = (k: keyof LogFields, v = '') => {
   return k === 'sent' || k === 'rcvd' ? t.replace(/N/g, '9').replace(/T/g, '0') : t
 }
 
-/** Your log entry against the QSO it most likely is: same call, a near call, or else the latest. */
-export function checkQso(e: LogFields, qsos: Qso[]): { q?: Qso; check: Check } {
+/** Your log entry against the QSO it most likely is: same call, a near call, or else the latest. me: your call, if you set it. */
+export function checkQso(e: LogFields, qsos: Qso[], me = ''): { q?: Qso; check: Check } {
   const q = qsos.find(q => q.call === norm('call', e.call)) ?? qsos.find(q => nearCall(norm('call', e.call), q.call)) ?? qsos.at(-1)
   if (!q) return { check: { valid: false, note: 'not valid: nobody worked you', wrong: {} } }
   const wrong: Partial<LogFields> = {}
   for (const k of FIELDS) if (norm(k, e[k]) !== norm(k, q[k])) wrong[k] = q[k] || '—'
-  const valid = q.status === 'logged' && !wrong.call
+  const theyBusted = !!me && !!q.you && q.you !== me.toUpperCase() // they logged your call wrong
+  const valid = q.status === 'logged' && !wrong.call && !theyBusted
   const note = wrong.call
     ? `not valid: busted call, you're not in ${q.call}'s log`
+    : theyBusted
+      ? `not valid: ${q.call} logged you as ${q.you}`
     : q.status === 'open'
       ? 'QSO still going: checked again when it ends'
       : q.status === 'abandoned'
