@@ -64,6 +64,10 @@ textarea { width: 100%; box-sizing: border-box; padding: 0.5rem; margin-bottom: 
 .bands button { padding: 0.3rem 0.6rem; font-family: var(--mono); }
 .tx { font-family: var(--mono); font-size: 1.2rem; padding: 0.5rem 0.75rem; border: 1px solid #8886; border-radius: 6px; overflow: hidden; white-space: nowrap; }
 .tx span { color: #ffb547; }
+/* Once the line is full, the oldest text scrolls off the left. Auto margin left-aligns short text; it collapses to 0 on overflow, so flex-end wins. */
+.tx { display: flex; gap: 1ch; }
+.tx > span { flex: 1; min-width: 0; display: flex; justify-content: flex-end; overflow: hidden; }
+.tx > span > span { margin-right: auto; }
 .log { margin-top: 1rem; border-collapse: collapse; font-family: var(--mono); font-size: 0.85rem; width: 100%; }
 .log th, .log td { text-align: left; padding: 0.2rem 0.5rem; border-bottom: 1px solid #8883; }
 .controls { display: flex; gap: 1.5rem; flex-wrap: wrap; align-items: center; margin-top: 0.75rem; }

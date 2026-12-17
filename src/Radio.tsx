@@ -381,11 +381,11 @@ export default function Radio({ pitch }: { pitch: number }) {
       </p>
       {cfg.decoder && (
         <div className="tx rx">
-          RX <span>{rxText ? <Prosigns text={rxText} /> : '…'}</span>
+          RX <span><span>{rxText ? <Prosigns text={rxText} /> : '…'}</span></span>
         </div>
       )}
       <div className="tx">
-        TX <span>{tx ? <Prosigns text={tx} /> : '…'}</span>
+        TX <span><span>{tx ? <Prosigns text={tx} /> : '…'}</span></span>
       </div>
       {cfg.scratch && (<textarea
         className="scratch"
