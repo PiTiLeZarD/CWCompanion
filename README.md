@@ -1,0 +1,14 @@
+# CW Companion
+
+Morse keyer and practice drills in the browser. Built with Vite, React and TypeScript.
+
+    npm install
+    npm run dev     # open the printed URL in Chrome
+    npm test        # scoring and Morse table checks
+
+- **Keyer**: VBand adapter or Pico clone. Left Ctrl or `[` = dit, Right Ctrl or `]` = dah. Iambic A or B, or straight key, with sidetone and a live decoder.
+- **Read & type**: endless text scrolls in from the right at the set WPM. Type it or key it. Letters turn green or red as you go, with live overall accuracy, accuracy over the last 50 characters, WPM and trouble letters. Press Enter to stop.
+- **Copy by ear**: random words are played in Morse at the set WPM, with Farnsworth spacing. Type what you hear, then press Enter.
+- **Radio**: a CW transceiver on 160–10 m with a VFO, waterfall, S-meter, filters, AGC, band noise and fading. Stations call CQ, work each other, answer `QRL?`, and answer your CQ or your call, then run a basic QSO and log it. Signal levels, band openings, skip and noise come from your grid square, your power, the time of day and live solar data from NOAA (SFI, K).
+
+If your adapter sends other keys, change `DIT`/`DAH` in `src/keyer.ts`.

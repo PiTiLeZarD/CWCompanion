@@ -1,0 +1,488 @@
+import { useEffect, useRef, useState } from 'react'
+import { now } from './audio.ts'
+import { HANDOVER_MS, OVER_END_MS, passCenter, sUnits, startBand, type Band, type QsoLog, type World } from './band.ts'
+import { checkQso, type Check, type LogFields, type Qso } from './ops.ts'
+import { gridToLatLon, latLonToGrid } from './geo.ts'
+import { keyerBus } from './keyer.ts'
+import Prosigns from './Prosigns.tsx'
+import { BANDS, DEFAULT_SOLAR, fetchSolar, type BandPlan } from './propagation.ts'
+import { traceText } from './trace.ts'
+
+const WF_W = 600 // canvas px across the band: under the page width, so scaling never drops a signal's column
+const WF_H = 160
+const ROW_SEC = 0.04 // one waterfall row every 40 ms
+const STEPS = [10, 100, 1000]
+const FILTERS = [50, 100, 200, 300, 400, 500]
+const POWERS = [1, 5, 10, 20, 50, 100, 500]
+const FALLBACK_GRID = 'FN31PR'
+
+// waterfall colours by dB above the noise floor: black, blue, cyan, yellow, red
+const STOPS = [[0, 0, 8], [20, 40, 140], [30, 160, 230], [250, 230, 60], [255, 60, 30]]
+const PALETTE = Array.from({ length: 256 }, (_, i) => {
+  const x = (i / 255) * (STOPS.length - 1), k = Math.min(STOPS.length - 2, Math.floor(x)), f = x - k
+  return STOPS[k].map((a, j) => Math.round(a + (STOPS[k + 1][j] - a) * f))
+})
+
+const fmt = (f: number) => {
+  const khz = f / 1000
+  return `${Math.floor(khz / 1000)}.${(khz % 1000).toFixed(2).padStart(6, '0')}`
+}
+const meterPos = (dbm: number) => Math.min(1, Math.max(0, (dbm + 127) / 94)) // S0 .. S9+40
+const clampVfo = (p: BandPlan, f: number) => Math.min(p.hi, Math.max(p.lo, Math.round(f / 10) * 10))
+const load = <T,>(key: string, fallback: T): T => ({ ...fallback, ...JSON.parse(localStorage.getItem(key) ?? '{}') })
+
+export default function Radio({ pitch }: { pitch: number }) {
+  const [cfg, setCfg] = useState(() => load('radio', { band: '40m', grid: '', watts: 5, width: 500, step: 10, scratch: false, decoder: false, park: '' }))
+  const plan = BANDS.find(b => b.name === cfg.band) ?? BANDS[2]
+  const [vfo, setVfo] = useState(() => clampVfo(plan, plan.lo + (plan.hi - plan.lo) * 0.3))
+  const [width, setWidth] = useState(cfg.width)
+  const [step, setStep] = useState(cfg.step)
+  const [af, setAf] = useState(1)
+  const [solar, setSolar] = useState(DEFAULT_SOLAR)
+  const [utc, setUtc] = useState(() => new Date())
+  const [tx, setTx] = useState('')
+  const [rxText, setRxText] = useState('')
+  const [copied, setCopied] = useState(false)
+  const [scratch, setScratch] = useState(() => localStorage.getItem('scratch') ?? '')
+  const [log, setLog] = useState<(QsoLog & { check?: Check; truth?: Qso; myPark?: string })[]>(() => JSON.parse(localStorage.getItem('qsolog') ?? '[]'))
+  const blank: LogFields = { call: '', sent: '', rcvd: '', name: '', qth: '', park: '' }
+  const [spots, setSpots] = useState<{ call: string; freq: number; park: string }[]>([])
+  const [entry, setEntry] = useState(blank)
+  const qsos = useRef<Qso[]>([]) // what really happened, kept from you until you log it
+  const me = gridToLatLon(cfg.grid) ?? gridToLatLon(FALLBACK_GRID)!
+  const world = useRef<World>({ me, watts: cfg.watts, solar })
+  const band = useRef<Band>(null)
+  const tuner = useRef<HTMLDivElement>(null)
+  const gridInput = useRef<HTMLInputElement>(null)
+  const [locating, setLocating] = useState('')
+  const canvas = useRef<HTMLCanvasElement>(null)
+  const meterBar = useRef<HTMLDivElement>(null)
+  const meterText = useRef<HTMLSpanElement>(null)
+  const live = useRef({ step, plan, decoder: cfg.decoder })
+  const vfoMemory = useRef<Record<string, number>>({})
+
+  useEffect(() => {
+    live.current = { step, plan, decoder: cfg.decoder }
+    world.current.watts = cfg.watts
+    world.current.solar = solar
+    localStorage.setItem('radio', JSON.stringify({ ...cfg, width, step }))
+  })
+  useEffect(() => localStorage.setItem('qsolog', JSON.stringify(log)), [log])
+  useEffect(() => localStorage.setItem('scratch', scratch), [scratch])
+  useEffect(() => {
+    fetchSolar().then(setSolar)
+    const id = setInterval(() => setUtc(new Date()), 30_000)
+    const spotTimer = setInterval(() => setSpots(band.current?.spots() ?? []), 3000)
+    return () => {
+      clearInterval(id)
+      clearInterval(spotTimer)
+    }
+  }, [])
+
+  // audio engine + waterfall + S-meter, restarted when you change band or QTH
+  useEffect(() => {
+    world.current.me = me
+    const b = startBand(
+      plan,
+      world.current,
+      { vfo, width, pitch, af },
+      q => {
+        if (!qsos.current.includes(q)) qsos.current.push(q)
+        setLog(l => [...l]) // a QSO you already logged may have just ended: recheck it
+      },
+      c => live.current.decoder && setRxText(t => (t + c).replace(/ +/g, ' ').slice(-80)),
+    )
+    band.current = b
+    const span = plan.hi - plan.lo
+    const g = canvas.current!.getContext('2d')!
+    const row = g.createImageData(WF_W, 1)
+    const pow = new Float64Array(WF_W)
+    g.fillStyle = '#000008'
+    g.fillRect(0, 0, WF_W, WF_H)
+    let raf = 0
+    let lastRow = now()
+    let shown = -130
+    const loop = () => {
+      raf = requestAnimationFrame(loop)
+      // S-meter ballistics: instant attack, ~25 dB/s decay
+      shown = Math.max(b.level(), shown - 0.4)
+      meterBar.current!.style.width = `${meterPos(shown) * 100}%`
+      meterText.current!.textContent = sUnits(shown)
+
+      const t = now()
+      if (t - lastRow < ROW_SEC) return
+      // same noise and signal levels the receiver hears: noise power per pixel fluctuates exponentially
+      const binDbm = b.noiseDbmHz() + 10 * Math.log10(span / WF_W)
+      for (let x = 0; x < WF_W; x++) pow[x] = -Math.log(1 - Math.random())
+      b.paint(pow, lastRow, t, binDbm)
+      for (let x = 0; x < WF_W; x++) {
+        const v = Math.min(255, Math.max(0, Math.round(((10 * Math.log10(pow[x]) + 6) / 45) * 255)))
+        row.data.set(PALETTE[v], x * 4)
+        row.data[x * 4 + 3] = 255
+      }
+      g.drawImage(g.canvas, 0, 1)
+      g.putImageData(row, 0, 0)
+      lastRow = t
+    }
+    raf = requestAnimationFrame(loop)
+    return () => {
+      cancelAnimationFrame(raf)
+      b.stop()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only band/QTH restart the engine; the effect below pushes the rest
+  }, [plan.name, me.lat, me.lon])
+
+  useEffect(() => {
+    band.current?.set({ vfo, width, pitch, af })
+  }, [vfo, width, pitch, af])
+
+  // your transmissions: mute the receiver while keyed, and hand each finished over to the band
+  useEffect(() => {
+    let over = ''
+    let timer = 0
+    const arm = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => {
+        if (over.trim()) band.current?.userOver(over)
+        over = ''
+      }, /(^|\s)(K|BK|KN)\s*$|[(~#+?]\s*$/.test(over) ? HANDOVER_MS : OVER_END_MS)
+    }
+    const onTx = (e: Event) => {
+      const [t0, t1] = (e as CustomEvent<[number, number]>).detail
+      band.current?.txKey(t0, t1)
+      arm()
+    }
+    const onChar = (e: Event) => {
+      const c = (e as CustomEvent<string>).detail
+      if (!over) setTx('')
+      over += c
+      setTx(t => t + c)
+      arm()
+    }
+    keyerBus.addEventListener('tx', onTx)
+    keyerBus.addEventListener('char', onChar)
+    return () => {
+      clearTimeout(timer)
+      keyerBus.removeEventListener('tx', onTx)
+      keyerBus.removeEventListener('char', onChar)
+    }
+  }, [])
+
+  // tuning: mouse wheel / trackpad over the radio, and ←/→
+  useEffect(() => {
+    let acc = 0
+    const tune = (dHz: number) => setVfo(f => clampVfo(live.current.plan, f + dHz))
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault()
+      acc += e.deltaY
+      const n = Math.trunc(acc / 40)
+      acc -= n * 40
+      if (n) tune(-n * live.current.step)
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement || e.target instanceof HTMLTextAreaElement) return
+      const dir = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0
+      if (!dir) return
+      e.preventDefault()
+      tune(dir * live.current.step * (e.shiftKey ? 10 : 1))
+    }
+    const el = tuner.current!
+    el.addEventListener('wheel', onWheel, { passive: false })
+    window.addEventListener('keydown', onKey)
+    return () => {
+      el.removeEventListener('wheel', onWheel)
+      window.removeEventListener('keydown', onKey)
+    }
+  }, [])
+
+  function switchBand(p: BandPlan) {
+    vfoMemory.current[plan.name] = vfo
+    setCfg({ ...cfg, band: p.name })
+    setVfo(vfoMemory.current[p.name] ?? clampVfo(p, p.lo + (p.hi - p.lo) * 0.3))
+  }
+
+  function logIt() {
+    const e = Object.fromEntries(Object.entries(entry).map(([k, v]) => [k, v.trim().toUpperCase()])) as LogFields
+    if (!e.call) return
+    const { q, check } = checkQso(e, qsos.current)
+    const iso = new Date().toISOString()
+    setLog(l => [{ ...e, utc: iso.slice(11, 16), date: iso.slice(0, 10), band: plan.name, freq: vfo, truth: q, check, myPark: cfg.park || undefined }, ...l])
+    setEntry(blank)
+  }
+  // your entry, and if it was wrong, what it should have been
+  // checked live against the QSO it matched, so logging mid-QSO updates once it ends
+  const checkOf = (q: (typeof log)[number]) => (q.truth ? checkQso(q, [q.truth]).check : q.check)
+  // POTA: 10 valid QSOs from the park in one UTC day; the same call twice on one band is a dupe
+  const activation = (park: string) => {
+    const today = new Date().toISOString().slice(0, 10)
+    const n = new Set(log.filter(e => e.date === today && e.myPark === park && checkOf(e)?.valid).map(e => `${e.call}/${e.band}`)).size
+    return n >= 10 ? `${park} activated: ${n} QSOs today` : `${park}: ${n}/10 QSOs today`
+  }
+  const cell = (q: (typeof log)[number], k: keyof LogFields) => {
+    const fix = checkOf(q)?.wrong[k]
+    return fix === undefined ? q[k] : (
+      <>
+        <span className="bad">{q[k] || '—'}</span> <span className="fix">{fix}</span>
+      </>
+    )
+  }
+
+  const span = plan.hi - plan.lo
+  const pct = (f: number) => `${((f - plan.lo) / span) * 100}%`
+  const tickStep = span > 40_000 ? 10_000 : 5_000
+  // where the passband sits on the band, relative to the VFO
+  const passLo = vfo + passCenter(pitch, width) - width / 2 - pitch
+
+  return (
+    <section className="radio">
+      <div className="station-cfg">
+        <label>
+          My grid
+          <input
+            ref={gridInput}
+            defaultValue={cfg.grid}
+            placeholder={FALLBACK_GRID}
+            size={7}
+            className={gridToLatLon(cfg.grid) ? '' : 'invalid'}
+            onChange={e => {
+              const g = e.target.value.trim()
+              if (gridToLatLon(g)) setCfg({ ...cfg, grid: g.toUpperCase() })
+            }}
+          />
+        </label>
+        <button
+          title="Set your grid from this computer's location (stays in this browser)"
+          onClick={() => {
+            setLocating('locating…')
+            navigator.geolocation.getCurrentPosition(
+              p => {
+                const grid = latLonToGrid({ lat: p.coords.latitude, lon: p.coords.longitude })
+                gridInput.current!.value = grid
+                setCfg(c => ({ ...c, grid }))
+                setLocating('')
+              },
+              e => setLocating(e.message || 'location unavailable'),
+            )
+          }}
+        >
+          Locate
+        </button>
+        {locating && <span className="hint">{locating}</span>}
+        <label title="Fill in while you activate a park; leave empty otherwise">
+          My park
+          <input value={cfg.park} placeholder="AU-1234" size={8} onChange={e => setCfg({ ...cfg, park: e.target.value.trim().toUpperCase() })} />
+        </label>
+        <label>
+          Power
+          <select value={cfg.watts} onChange={e => setCfg({ ...cfg, watts: +e.target.value })}>
+            {POWERS.map(w => (
+              <option key={w} value={w}>
+                {w} W
+              </option>
+            ))}
+          </select>
+        </label>
+        <span className="solar">
+          SFI {solar.sfi} · K {solar.k} ({solar.source}) · {utc.toISOString().slice(11, 16)} UTC
+          {!gridToLatLon(cfg.grid) && ` · set your grid (using ${FALLBACK_GRID})`}
+        </span>
+      </div>
+
+      {spots.length > 0 && (
+        <div className="spots">
+          POTA spots
+          {spots.map(s => (
+            <button key={s.call} className={s.freq === vfo ? 'active' : ''} onClick={() => setVfo(s.freq)} title="Tune to this activator">
+              {s.call} {(s.freq / 1000).toFixed(1)} {s.park}
+            </button>
+          ))}
+        </div>
+      )}
+      <nav className="bands">
+        {BANDS.map(b => (
+          <button key={b.name} className={b.name === plan.name ? 'active' : ''} onClick={() => switchBand(b)}>
+            {b.name}
+          </button>
+        ))}
+      </nav>
+
+      <div ref={tuner}>
+        <div className="face">
+          <div className="display">
+            <span className="band">{plan.name} CW</span>
+            <span className="freq">{fmt(vfo)}</span>
+            <span className="unit">MHz</span>
+          </div>
+          <div className="smeter" aria-label="S-meter">
+            <div className="scale">
+              {(
+                [['1', -121], ['3', -109], ['5', -97], ['7', -85], ['9', -73], ['+20', -53], ['+40', -33]] as const
+              ).map(([l, dbm]) => (
+                <span key={l} style={{ left: `${meterPos(dbm) * 100}%` }}>
+                  {l}
+                </span>
+              ))}
+            </div>
+            <div className="meter-track">
+              <div className="bar" ref={meterBar} />
+            </div>
+            <span className="reading" ref={meterText} />
+          </div>
+        </div>
+
+        <div
+          className="waterfall"
+          onClick={e => {
+            const r = e.currentTarget.getBoundingClientRect()
+            setVfo(clampVfo(plan, plan.lo + ((e.clientX - r.left) / r.width) * span))
+          }}
+        >
+          <canvas ref={canvas} width={WF_W} height={WF_H} />
+          <div className="pass" style={{ left: pct(passLo), width: `${(width / span) * 100}%` }} />
+          <div className="vfo" style={{ left: pct(vfo) }} />
+        </div>
+        <div className="ticks">
+          {Array.from({ length: Math.floor(span / tickStep) + 1 }, (_, i) => plan.lo + i * tickStep).map(f => (
+            <span key={f} style={{ left: pct(f) }}>
+              {fmt(f).slice(0, -3)}
+            </span>
+          ))}
+        </div>
+      </div>
+
+      <div className="controls">
+        <div>
+          Step
+          {STEPS.map(v => (
+            <button key={v} className={v === step ? 'active' : ''} onClick={() => setStep(v)}>
+              {v < 1000 ? `${v} Hz` : `${v / 1000} kHz`}
+            </button>
+          ))}
+        </div>
+        <div>
+          Filter
+          {FILTERS.map(v => (
+            <button key={v} className={v === width ? 'active' : ''} onClick={() => setWidth(v)}>
+              {v}
+            </button>
+          ))}
+        </div>
+        <label>
+          AF <input type="range" min={0} max={3} step={0.05} value={af} onChange={e => setAf(+e.target.value)} />
+        </label>
+      </div>
+      <p className="hint">
+        Tune with the scroll wheel or ←/→ (Shift = ×10). Click the waterfall to jump to a signal. Your paddle transmits on the VFO frequency;
+        end your over with K, KN, SK or ?, or pause {OVER_END_MS / 1000}s.
+      </p>
+      {cfg.decoder && (
+        <div className="tx rx">
+          RX <span>{rxText ? <Prosigns text={rxText} /> : '…'}</span>
+        </div>
+      )}
+      <div className="tx">
+        TX <span>{tx ? <Prosigns text={tx} /> : '…'}</span>
+      </div>
+      {cfg.scratch && (<textarea
+        className="scratch"
+        rows={3}
+        value={scratch}
+        placeholder="Scratch pad: note what you copy (calls, names, RST)"
+        aria-label="Scratch pad"
+        onChange={e => setScratch(e.target.value)}
+      />)}
+      <button onClick={() => setCfg({ ...cfg, decoder: !cfg.decoder })}>{cfg.decoder ? 'Decoder off' : 'Decoder'}</button>
+      <button onClick={() => setCfg({ ...cfg, scratch: !cfg.scratch })}>{cfg.scratch ? 'Hide scratch pad' : 'Scratch pad'}</button>
+      <button
+        onClick={() =>
+          navigator.clipboard.writeText(traceText()).then(() => {
+            setCopied(true)
+            setTimeout(() => setCopied(false), 2000)
+          })
+        }
+      >
+        {copied ? 'Copied' : 'Copy session log'}
+      </button>
+
+      <form
+        className="logform"
+        onSubmit={e => {
+          e.preventDefault()
+          logIt()
+        }}
+      >
+        {(['call', 'sent', 'rcvd', 'name', 'qth', 'park'] as const).map(k => (
+          <label key={k}>
+            {{ call: 'Call', sent: 'Sent', rcvd: 'Rcvd', name: 'Name', qth: 'QTH', park: 'Park' }[k]}
+            <input
+              value={entry[k] ?? ''}
+              size={k === 'call' || k === 'qth' || k === 'park' ? 9 : k === 'name' ? 7 : 4}
+              placeholder={k === 'sent' || k === 'rcvd' ? '599' : ''}
+              onChange={e => setEntry({ ...entry, [k]: e.target.value })}
+            />
+          </label>
+        ))}
+        <button type="submit" disabled={!entry.call.trim()}>
+          Log
+        </button>
+        {cfg.park && <span className="hint">{activation(cfg.park)}</span>}
+      </form>
+
+      {log.length > 0 && (
+        <table className="log">
+          <thead>
+            <tr>
+              <th>UTC</th>
+              <th>Band</th>
+              <th>Call</th>
+              <th>Sent</th>
+              <th>Rcvd</th>
+              <th>WPM</th>
+              <th />
+            </tr>
+          </thead>
+          {log.map((q, i) => {
+            const c = checkOf(q)
+            // second line: only the fields that were logged or should have been
+            const extra = (['name', 'qth', 'park'] as const).filter(k => q[k] || c?.wrong[k] !== undefined)
+            return (
+              <tbody key={i}>
+                {(i === 0 || q.date !== log[i - 1].date) && (
+                  <tr className="date">
+                    <td colSpan={7}>{q.date ?? 'Earlier'}</td>
+                  </tr>
+                )}
+                <tr>
+                  <td>{q.utc}</td>
+                  <td>
+                    {q.band} {(q.freq / 1000).toFixed(1)}
+                  </td>
+                  <td className="call">{cell(q, 'call')}</td>
+                  <td>{cell(q, 'sent')}</td>
+                  <td>{cell(q, 'rcvd')}</td>
+                  <td>{q.truth?.wpm}</td>
+                  <td>
+                    <button className="del" title="Delete this entry" aria-label={`Delete ${q.call}`} onClick={() => setLog(l => l.filter(x => x !== q))}>
+                      ×
+                    </button>
+                  </td>
+                </tr>
+                <tr className="more">
+                  <td />
+                  <td colSpan={6}>
+                    {extra.map(k => (
+                      <span key={k} className="field">
+                        {{ name: 'Name', qth: 'QTH', park: 'Park' }[k]} {cell(q, k)}
+                      </span>
+                    ))}
+                    <span className={`field ${c?.valid ? 'fix' : c ? 'bad-note' : ''}`}>{c?.note}</span>
+                  </td>
+                </tr>
+              </tbody>
+            )
+          })}
+        </table>
+      )}
+    </section>
+  )
+}

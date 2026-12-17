@@ -1,0 +1,167 @@
+import { useEffect, useRef, useState } from 'react'
+import { play, setFreq, stopPlayback } from './audio.ts'
+import { startKeyer, type KeyerMode } from './keyer.ts'
+import { randomText } from './morse.ts'
+import Prosigns from './Prosigns.tsx'
+import Radio from './Radio.tsx'
+import ReadDrill from './ReadDrill.tsx'
+import { score, type Score } from './score.ts'
+
+type Settings = { wpm: number; effWpm: number; freq: number; keyer: KeyerMode }
+type Mode = 'key' | 'scroll' | 'copy' | 'radio'
+
+const DEFAULTS: Settings = { wpm: 20, effWpm: 10, freq: 600, keyer: 'iambicB' }
+const WORDS_PER_DRILL = 10
+
+export default function App() {
+  const [s, setS] = useState<Settings>(() => {
+    const saved = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('settings') ?? '{}') }
+    return saved.keyer === 'iambic' ? { ...saved, keyer: 'iambicB' } : saved // setting saved before modes A/B existed
+  })
+  const [mode, setMode] = useState<Mode>('radio')
+  const [typed, setTyped] = useState('')
+  const sRef = useRef(s)
+
+  useEffect(() => {
+    sRef.current = s
+    localStorage.setItem('settings', JSON.stringify(s))
+    setFreq(s.freq)
+  }, [s])
+
+  useEffect(() => startKeyer(() => sRef.current, c => setTyped(t => (c === ' ' && (!t || t.endsWith(' ')) ? t : t + c))), [])
+
+  const num = (k: 'wpm' | 'effWpm' | 'freq', label: string, min: number, max: number) => (
+    <label>
+      {label}
+      <input
+        type="number"
+        min={min}
+        max={max}
+        defaultValue={s[k]}
+        onChange={e => {
+          const v = +e.target.value // only commit valid values; WPM 0 would divide by zero
+          if (v >= min && v <= max) setS({ ...s, [k]: v })
+        }}
+      />
+    </label>
+  )
+
+  return (
+    <main>
+      <header>
+        <h1>CW Companion</h1>
+        <nav>
+          {(['key', 'scroll', 'copy', 'radio'] as const).map(m => (
+            <button key={m} className={m === mode ? 'active' : ''} onClick={() => { stopPlayback(); setTyped(''); setMode(m) }}>
+              {{ key: 'Keyer', scroll: 'Read & type', copy: 'Copy by ear', radio: 'Radio' }[m]}
+            </button>
+          ))}
+        </nav>
+      </header>
+
+      <section className="settings">
+        {num('wpm', 'WPM', 5, 60)}
+        {mode !== 'radio' && num('effWpm', 'Farnsworth WPM', 5, 60)}
+        {num('freq', 'Tone Hz', 300, 1200)}
+        <label>
+          Key
+          <select value={s.keyer} onChange={e => setS({ ...s, keyer: e.target.value as KeyerMode })}>
+            <option value="iambicB">Iambic B</option>
+            <option value="iambicA">Iambic A</option>
+            <option value="straight">Straight key</option>
+          </select>
+        </label>
+      </section>
+
+      {mode === 'radio' ? (
+        <Radio pitch={s.freq} />
+      ) : mode === 'key' ? (
+        <section>
+          <p className="hint">Send with your paddle (Left Ctrl or [ = dit, Right Ctrl or ] = dah). Decoded text:</p>
+          <div className="decoded">{typed ? <Prosigns text={typed} /> : '…'}</div>
+          <button onClick={() => setTyped('')}>Clear</button>
+        </section>
+      ) : (
+        mode === 'scroll' ? (
+          <ReadDrill wpm={s.wpm} typed={typed} setTyped={setTyped} />
+        ) : (
+          <CopyDrill s={s} typed={typed} setTyped={setTyped} />
+        )
+      )}
+    </main>
+  )
+}
+
+/** Copy by ear: random words in Morse, type what you hear, scored at the end. */
+function CopyDrill({ s, typed, setTyped }: { s: Settings; typed: string; setTyped: (t: string) => void }) {
+  const [target, setTarget] = useState('')
+  const [result, setResult] = useState<{ score: Score; secs: number } | null>(null)
+  const startedAt = useRef(0)
+  const input = useRef<HTMLTextAreaElement>(null)
+
+  function start() {
+    const t = randomText(WORDS_PER_DRILL)
+    setTarget(t)
+    setTyped('')
+    setResult(null)
+    startedAt.current = performance.now()
+    play(t, s.wpm, s.effWpm)
+    input.current?.focus()
+  }
+
+  function check() {
+    stopPlayback()
+    setResult({ score: score(target, typed), secs: (performance.now() - startedAt.current) / 1000 })
+  }
+
+  useEffect(() => stopPlayback, [])
+
+  return (
+    <section>
+      <p className="hint">Type (or key) what you hear. Enter to check.</p>
+      <textarea
+        ref={input}
+        rows={3}
+        value={typed}
+        disabled={!target || !!result}
+        placeholder={target ? '' : 'Press Start'}
+        onChange={e => setTyped(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === 'Enter') {
+            e.preventDefault()
+            check()
+          }
+        }}
+      />
+      <div className="row">
+        <button onClick={start}>{target ? 'New' : 'Start'}</button>
+        {target && <button onClick={() => play(target, s.wpm, s.effWpm)}>Replay</button>}
+        {target && !result && <button onClick={check}>Check</button>}
+      </div>
+      {result && <Results r={result.score} secs={result.secs} />}
+    </section>
+  )
+}
+
+const show = (c: string) => (c === ' ' ? '\u00a0' : c || '·')
+
+function Results({ r, secs }: { r: Score; secs: number }) {
+  return (
+    <div className="results">
+      <div className="stats">
+        <b>{Math.round(r.accuracy * 100)}%</b> accuracy · {r.ok}/{r.total} correct · {r.wrong} wrong · {r.missed} missed · {r.extra} extra ·{' '}
+        {secs.toFixed(1)}s · {((r.ok / 5) / (secs / 60)).toFixed(1)} WPM
+      </div>
+      {r.worst.length > 0 && <div>Trouble: {r.worst.slice(0, 6).map(([c, n]) => `${c}×${n}`).join('  ')}</div>}
+      <div className="diff">
+        {r.ops.map((o, i) => (
+          <span key={i} className={o.t === o.y ? 'ok' : 'bad'}>
+            <span>{show(o.t)}</span>
+            <span>{show(o.y)}</span>
+          </span>
+        ))}
+      </div>
+      <p className="hint">Top row: sent. Bottom row: yours.</p>
+    </div>
+  )
+}

@@ -1,0 +1,195 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { recentAccuracy, score } from './score.ts'
+import { MORSE, decode, gapUnitSec, showProsigns, timeline, unitSec } from './morse.ts'
+import { filterGain, passCenter, sUnits } from './band.ts'
+
+test('score: perfect, missing, wrong, extra', () => {
+  assert.equal(score('cq de', 'CQ  DE ').accuracy, 1)
+  const s = score('HELLO', 'HXLO')
+  assert.deepEqual([s.ok, s.wrong, s.missed, s.extra], [3, 1, 1, 0])
+  assert.deepEqual(s.worst.map(w => w[0]).sort(), ['E', 'L'])
+  assert.equal(score('AB', 'ABC').extra, 1)
+  assert.equal(score('AB', '').accuracy, 0)
+})
+
+test('morse: decode round-trips and Farnsworth equals standard at same speed', () => {
+  for (const [c, s] of Object.entries(MORSE)) assert.equal(decode(s), c)
+  assert.equal(decode('........'), '*')
+  assert.equal(decode('-...-.-'), '#')
+  assert.equal(showProsigns('VK4ALE #'), 'VK4ALE B\u0305K\u0305')
+  assert.ok(Math.abs(gapUnitSec(20, 20) - unitSec(20)) < 1e-9)
+  assert.ok(gapUnitSec(20, 10) > unitSec(20))
+})
+
+test('timeline: PARIS is 50 units', () => {
+  const { marks, length } = timeline('PARIS ', 20)
+  assert.ok(Math.abs(length - 50 * unitSec(20)) < 1e-9)
+  assert.equal(marks.length, 14)
+  assert.ok(Math.abs(marks[0][1] - 0.06) < 1e-9)
+  const { chars } = timeline('PARIS ', 20)
+  assert.deepEqual(chars.map(c => c[0]).join(''), 'PARIS ')
+  assert.ok(Math.abs(chars[0][2] - 11 * unitSec(20)) < 1e-9) // P: .--. is 11 units of key-down and gaps
+})
+
+test('receiver: S-units and filter', () => {
+  assert.equal(sUnits(-73), 'S9')
+  assert.equal(sUnits(-53), 'S9+20')
+  assert.equal(sUnits(-97), 'S5')
+  assert.equal(sUnits(-140), 'S0')
+  const c = passCenter(600, 500)
+  assert.equal(filterGain(600, c, 500), 1)
+  assert.ok(filterGain(1100, c, 500) < 0.01) // 500 Hz off in a 500 Hz filter: inaudible
+  assert.equal(filterGain(50, c, 500), 0)
+  assert.equal(passCenter(600, 2400), 1500)
+})
+
+test('geo: grid squares and distances', async () => {
+  const { gridToLatLon, distanceKm, sunElevation } = await import('./geo.ts')
+  const w1aw = gridToLatLon('fn31pr')!
+  assert.ok(Math.abs(w1aw.lat - 41.73) < 0.05 && Math.abs(w1aw.lon + 72.71) < 0.05)
+  assert.equal(gridToLatLon('ZZ99'), null)
+  const berlin = gridToLatLon('JO62')!
+  assert.ok(Math.abs(distanceKm(w1aw, berlin) - 6220) < 100)
+  assert.ok(sunElevation({ lat: 0, lon: 0 }, new Date(Date.UTC(2026, 2, 20, 12))) > 85)
+})
+
+test('propagation: day/night and MUF behave like the real bands', async () => {
+  const { gridToLatLon } = await import('./geo.ts')
+  const { pathDbm } = await import('./propagation.ts')
+  const us = gridToLatLon('FN31')!, eu = gridToLatLon('JO62')!, near = gridToLatLon('FN42')!
+  const solar = { sfi: 140, k: 2, source: 'test' }
+  const at = (h: number) => new Date(Date.UTC(2026, 11, 8, h))
+  const dbm = (f: number, h: number, a = us, b = eu) => pathDbm(50, a, b, f, at(h), solar).dbm // 100 W
+  assert.ok(dbm(7, 4) > -105, '40 m to Europe is open at night')
+  assert.ok(dbm(7, 4) > dbm(7, 15) + 10, '40 m DX is much weaker by day (absorption)')
+  assert.ok(dbm(28, 4) < -150, '10 m is dead at night')
+  assert.ok(dbm(14, 14) > -105, '20 m to Europe is open by day')
+  assert.ok(dbm(7, 15, us, near) > -100, '40 m is fine for short hops by day')
+  assert.ok(dbm(14, 15, us, near) < -130, '20 m skips over nearby stations')
+})
+
+test('ops: callsigns and what a station copies from your over', async () => {
+  const { isCall, parseOver } = await import('./ops.ts')
+  for (const c of ['K1ABC', 'VK2XYZ', '2E0ABC', '9A1A', 'KH6XX', 'W1AW/P']) assert.ok(isCall(c), c)
+  for (const c of ['599', '5NN', '100W', '25C', 'IC7300', 'QTH', 'TNX', 'K3']) assert.ok(!isCall(c), c)
+  const o = parseOver('K1ABC DE VK2XYZ GM TNX FER CALL UR RST 579 579 NAME JON JON QTH SYDNEY HW? K1ABC DE VK2XYZ (')
+  assert.equal(o.de, 'VK2XYZ')
+  assert.deepEqual([...new Set(o.calls)], ['K1ABC', 'VK2XYZ'])
+  assert.equal(o.rst, '579')
+  assert.equal(o.name, 'JON')
+  assert.ok(!o.bye && !o.cq)
+  assert.ok(parseOver('CQ CQ DE VK2XYZ K').cq)
+  assert.ok(parseOver('QRL?').qrl)
+  assert.ok(parseOver('AGN').agn && parseOver('?').agn)
+  assert.equal(parseOver('K1A?').partial, 'K1A')
+  assert.ok(parseOver('TNX FER QSO 73 ~').bye)
+  assert.equal(parseOver('UR 5NN').rst, '5NN')
+  // a learner's fist: stray undecodable letters and a '?' after a word gap
+  assert.equal(parseOver('KE ?').partial, 'KE')
+  assert.deepEqual(parseOver('AE5I*I DE VK4ALE K').calls, ['AE5II', 'VK4ALE'])
+  assert.deepEqual(parseOver('AE5II?').calls, ['AE5II'])
+  assert.ok(parseOver('PSE AGN ?').agn)
+  // read in context, like a person: a split report after RST/UR, a split name repeated cleanly
+  assert.equal(parseOver('UR RST 5 79 5 7N NAME J ON JON = QTH BRISBANE').rst, '579')
+  assert.equal(parseOver('UR RST 5 79 5 7N NAME J ON JON = QTH BRISBANE').name, 'JON')
+  assert.equal(parseOver('NAME IS PETER PETER QTH X').name, 'PETER')
+  assert.equal(parseOver('OP J ON').name, 'JON')
+  assert.equal(parseOver('UR 5 NAME BOB').rst, undefined)
+})
+
+test('ops: a call one letter off is still yours', async () => {
+  const { nearCall } = await import('./ops.ts')
+  for (const c of ['AE5II', 'AE5IL', 'AE5I', 'AE55II', 'XE5II', 'AE5IIX']) assert.ok(nearCall(c, 'AE5II'), c)
+  for (const c of ['AE5', 'AE5LL', 'K1ABC', 'EA5II1']) assert.ok(!nearCall(c, 'AE5II'), c)
+})
+
+test('geo: grid from lat/lon round-trips', async () => {
+  const { gridToLatLon, latLonToGrid } = await import('./geo.ts')
+  for (const g of ['FN31PR', 'QG62LM', 'JO01AA', 'RE78XX', 'AA00AA']) assert.equal(latLonToGrid(gridToLatLon(g)!), g)
+  assert.equal(latLonToGrid({ lat: -27.47, lon: 153.03 }).slice(0, 4), 'QG62') // Brisbane
+})
+
+test('ops: checking your log against what happened', async () => {
+  const { checkQso } = await import('./ops.ts')
+  const q = { call: 'AA5Y', sent: '5NN', rcvd: '339', name: 'IVAN', qth: 'DENVER', status: 'logged' as const }
+  const ok = checkQso({ call: 'aa5y', sent: '599', rcvd: '339', name: 'IVIN', qth: '' }, [q]).check
+  assert.ok(ok.valid)
+  assert.deepEqual(ok.wrong, { name: 'IVAN', qth: 'DENVER' })
+  const busted = checkQso({ call: 'AA5V', sent: '', rcvd: '', name: '', qth: '' }, [q]).check
+  assert.ok(!busted.valid && busted.wrong.call === 'AA5Y')
+  assert.ok(!checkQso({ ...q }, [{ ...q, status: 'abandoned' }]).check.valid)
+  assert.ok(checkQso({ ...q }, [{ ...q, status: 'open' }]).check.note.includes('still going'))
+  assert.ok(checkQso({ ...q }, [{ ...q, sent: '' }]).check.note.includes("didn't copy"))
+  assert.ok(!checkQso({ ...q }, []).check.valid)
+  assert.ok(checkQso({ ...q, sent: '339', rcvd: '599' }, [q]).check.note.includes('swapped'))
+  assert.deepEqual(checkQso({ ...q, name: '', qth: '' }, [{ ...q, name: '', qth: '' }]).check.wrong, {}) // quick QSO: nothing to copy
+})
+
+test('ops: call area, city and name fit together', async () => {
+  const { isCall, randomOp } = await import('./ops.ts')
+  for (let i = 0; i < 3000; i++) {
+    const o = randomOp(new Date(Date.UTC(2026, 0, 1, i % 24)))
+    assert.ok(isCall(o.call), o.call)
+    if (o.qth === 'BRISBANE') assert.match(o.call, /^VK4/)
+    if (o.qth === 'SAPPORO') assert.match(o.call, /^J[AHRE]8/)
+    if (o.qth === 'SEATTLE') assert.match(o.call, /^[KWNA][A-Z]?7/)
+    if (/^D[LKJF]/.test(o.call)) assert.ok(!['JOHN', 'BOB', 'TARO'].includes(o.name), `${o.call} ${o.name}`)
+  }
+})
+
+test('band: static crashes follow band, season and time of day', async () => {
+  const { qrnPerMin } = await import('./band.ts')
+  const { BANDS } = await import('./propagation.ts')
+  const band = (n: string) => BANDS.find(b => b.name === n)!
+  const bne = { lat: -27.5, lon: 153 }
+  const dec = new Date(Date.UTC(2026, 11, 15, 7)) // 17:00 in Brisbane, summer
+  const jun = new Date(Date.UTC(2026, 5, 15, 7))
+  assert.ok(qrnPerMin(band('80m'), bne, dec) > qrnPerMin(band('20m'), bne, dec))
+  assert.ok(qrnPerMin(band('40m'), bne, dec) > qrnPerMin(band('40m'), bne, jun))
+  assert.ok(qrnPerMin(band('40m'), { lat: 51, lon: 0 }, jun) > qrnPerMin(band('40m'), { lat: 51, lon: 0 }, dec)) // north: summer in June
+})
+
+test('pota: park references and checking the park you logged', async () => {
+  const { randomOp, checkQso, msg } = await import('./ops.ts')
+  for (let i = 0; i < 500; i++) {
+    const o = randomOp(new Date())
+    assert.match(o.park, /^[A-Z]{2}-\d{4}$/)
+    if (o.call.startsWith('VK')) assert.match(o.park, /^AU-/)
+    if (o.call.startsWith('KH6')) assert.match(o.park, /^US-/)
+  }
+  const q = { call: 'W1ABC', sent: '5NN', rcvd: '559', name: '', qth: '', park: 'US-1234', status: 'logged' as const }
+  const e = { call: 'W1ABC', sent: '599', rcvd: '559', name: '', qth: '' }
+  assert.deepEqual(checkQso({ ...e, park: 'us-1234' }, [q]).check.wrong, {})
+  assert.equal(checkQso({ ...e, park: 'US-1243' }, [q]).check.wrong.park, 'US-1234')
+  assert.equal(checkQso(e, [q]).check.wrong.park, 'US-1234') // forgot the park
+  assert.ok(checkQso(e, [{ ...q, park: undefined }]).check.valid) // a plain QSO has no park to log
+  assert.match(msg.potaCq(randomOp(new Date())), /^CQ POTA/)
+})
+
+test('keyer: iambic A vs B on a squeezed C', async () => {
+  const { nextElement } = await import('./keyer.ts')
+  // squeeze dah-first, hold for dah-dit-dah, release both during that second dah
+  const squeeze = (modeB: boolean) => {
+    let out = '-'
+    out += nextElement('-', true, true, true, modeB) // both held: alternate
+    out += nextElement('.', true, true, true, modeB)
+    const tail = nextElement('-', false, false, true, modeB) // released during the dah
+    return out + tail + (tail ? nextElement(tail, false, false, false, modeB) : '')
+  }
+  assert.equal(squeeze(true), '-.-.') // B: C
+  assert.equal(squeeze(false), '-.-') // A: K, release earlier for C
+  assert.equal(nextElement('', false, false, false, true), '') // nothing held, nothing sent
+  assert.equal(nextElement('.', true, false, false, false), '.') // single paddle repeats
+})
+
+test('score: open-ended, for text still scrolling in', () => {
+  const s = score('CQ CQ DE K1ABC K1ABC K', 'CQ CQ DX', true)
+  assert.equal(s.total, 8) // only what you've reached counts
+  assert.deepEqual([s.ok, s.wrong, s.missed], [7, 1, 0])
+  // skipped "CAT SAT " and carried on: counted as missed once you're past it
+  const skipped = score('THE CAT SAT ON THE MAT AND THEN WENT HOME', 'THE ON THE MAT AND THEN WENT', true)
+  assert.deepEqual([skipped.missed, skipped.wrong, skipped.extra], [8, 0, 0])
+  assert.equal(score('ABC', '', true).total, 0)
+  assert.equal(recentAccuracy(s.ops, 3), 2 / 3)
+})
