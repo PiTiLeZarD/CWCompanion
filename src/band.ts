@@ -95,15 +95,31 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
   const noise = new AudioBufferSourceNode(ctx, { buffer: buf, loop: true })
   const rawDensity = 1 / 3 / (ctx.sampleRate / 2) // variance of uniform noise, spread to Nyquist
   const noiseGain = new GainNode(ctx)
+  // atmospherics: distant lightning, a constant fine crackle under the hiss. Most ticks sit at the noise, a few well above.
+  // Its own loop length, so the two loops never line up into an audible repeat.
+  const crackBuf = ctx.createBuffer(1, Math.round(ctx.sampleRate * 17.3), ctx.sampleRate)
+  const cd = crackBuf.getChannelData(0)
+  for (let i = 0; i < 30 * 17.3; i++) cd[Math.floor(Math.random() * cd.length)] = (Math.random() < 0.5 ? -1 : 1) * 10 ** rand(0.5, 1.8)
+  const crackle = new AudioBufferSourceNode(ctx, { buffer: crackBuf, loop: true })
+  const crackleGain = new GainNode(ctx)
   let noiseHz = 0
   const setNoise = () => {
     noiseHz = noiseDbmHz(plan, world.me, new Date(), world.solar)
     noiseGain.gain.value = Math.sqrt(10 ** ((noiseHz + 30) / 10) / rawDensity)
+    // same storms as the crashes: loud on 160 m in summer, a faint fizz on 20 m, next to nothing on 10 m
+    crackleGain.gain.value = noiseGain.gain.value * Math.sqrt(qrnPerMin(plan, world.me, new Date()) / 40)
   }
   setNoise()
   const bp = [1, 2].map(() => new BiquadFilterNode(ctx, { type: 'bandpass' }))
-  noise.connect(noiseGain).connect(bp[0]).connect(bp[1]).connect(mix)
+  const wander = new GainNode(ctx) // band noise drifts a dB or two over seconds; set in apply()
+  noise.connect(noiseGain).connect(wander).connect(bp[0]).connect(bp[1]).connect(mix)
+  crackle.connect(crackleGain).connect(wander)
   noise.start()
+  crackle.start()
+  // the rig's own audio hiss, after the filter and AGC: it doesn't move when you change the pitch or width
+  const hiss = new AudioBufferSourceNode(ctx, { buffer: buf, loop: true, playbackRate: 0.93 }) // offset rate: not a copy of the band noise
+  hiss.connect(new BiquadFilterNode(ctx, { type: 'lowpass', frequency: 2500 })).connect(new GainNode(ctx, { gain: 0.0015 })).connect(mute)
+  hiss.start()
 
   // ---- stations ----
   const stations: Station[] = []
@@ -753,6 +769,7 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
       f.Q.setTargetAtTime((0.64 * c) / rx.width, t, 0.01) // two cascaded sections are 0.64× as wide as one
     }
     af.gain.setTargetAtTime(rx.af, t, 0.01)
+    wander.gain.setTargetAtTime(10 ** ((0.75 * (Math.sin(t / 1.6) + Math.sin(t / 0.7 + 2))) / 20), t, 0.3) // ±1.5 dB
     for (const s of stations) {
       const tone = rx.pitch + s.freq - rx.vfo // upper-sideband CW: zero beat is at the pitch
       s.osc.frequency.setTargetAtTime(Math.abs(tone), t, 0.005)
@@ -788,23 +805,31 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     /** Everything on the band between t0 and t1 (audio clock), added to a waterfall row of power per pixel relative to the noise. */
     paint(pow: Float64Array, t0: number, t1: number, binDbm: number) {
       const W = pow.length
-      const add = (f: number, dbm: number, sidebands = true) => {
+      const hzPx = span / W
+      const add = (f: number, dbm: number, marks?: Mark[]) => {
         const x = Math.round(((f - plan.lo) / span) * W)
         if (x < 0 || x >= W) return
         const p = 10 ** ((dbm - binDbm) / 10)
         pow[x] += p
-        if (!sidebands) return // keying sidebands, for anything keyed
-        if (x > 0) pow[x - 1] += p / 10
-        if (x < W - 1) pow[x + 1] += p / 10
+        if (!marks) return
+        // keying sidebands: ~20 dB down 100 Hz out, falling 12 dB per octave, so only strong signals splatter.
+        // Rows with a key-down or key-up in them splatter 10 dB more: key clicks.
+        const click = marks.some(([a, b]) => (a >= t0 && a < t1) || (b >= t0 && b < t1)) ? 10 : 0
+        for (let k = 1; ; k++) {
+          const side = p * 10 ** ((click - 20 - 40 * Math.log10(Math.max(1, (k * hzPx) / 100))) / 10)
+          if (side < 0.05) break
+          if (x - k >= 0) pow[x - k] += side
+          if (x + k < W) pow[x + k] += side
+        }
       }
-      for (const s of stations) if (keyedBetween(s, t0, t1)) add(s.freq, s.dbm + qsbDb(s, t1))
-      if (userMarks.some(([a, b]) => a < t1 && b > t0)) add(rx.vfo, binDbm + 60) // your own signal: off the scale
-      for (const k of carriers) if (k.from < t1 && k.to > t0) add(k.freq, k.dbm, false)
+      for (const s of stations) if (keyedBetween(s, t0, t1)) add(s.freq, s.dbm + qsbDb(s, t1), s.marks)
+      if (userMarks.some(([a, b]) => a < t1 && b > t0)) add(rx.vfo, binDbm + 60, userMarks) // your own signal: off the scale
+      for (const k of carriers) if (k.from < t1 && k.to > t0) add(k.freq, k.dbm)
       if (chirp) {
         const c = chirp
         const f0 = Math.max(plan.lo, plan.lo + c.rate * (t0 - c.t0))
         const f1 = Math.min(plan.hi, plan.lo + c.rate * (t1 - c.t0))
-        for (let f = f0; f <= f1; f += span / W) add(f, c.dbm, false) // a slanted line as it sweeps through
+        for (let f = f0; f <= f1; f += span / W) add(f, c.dbm) // a slanted line as it sweeps through
       }
       if (oth.on)
         for (let x = Math.round(((oth.lo - plan.lo) / span) * W); x <= ((oth.hi - plan.lo) / span) * W; x++)
@@ -836,6 +861,8 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
       clearInterval(tick)
       clearInterval(slow)
       noise.stop()
+      crackle.stop()
+      hiss.stop()
       chirpOsc.stop()
       othSrc.stop()
       carriers.forEach(k => k.osc.stop())
