@@ -87,3 +87,6 @@ textarea { width: 100%; box-sizing: border-box; padding: 0.5rem; margin-bottom: 
 .log .call { font-weight: 600; }
 .log .more td { font-size: 0.8rem; padding-top: 0; opacity: 0.85; }
 .log .more .field + .field { margin-left: 1rem; }
+header .links { display: flex; gap: 1rem; font-size: 0.85rem; margin-right: auto; }
+header .links a { color: inherit; opacity: 0.7; }
+header .links a:hover { opacity: 1; }

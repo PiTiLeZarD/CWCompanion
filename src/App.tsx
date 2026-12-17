@@ -50,6 +50,10 @@ export default function App() {
     <main>
       <header>
         <h1>CW Companion</h1>
+        <span className="links">
+          <a href="https://github.com/PiTiLeZarD/CWCompanion" target="_blank" rel="noreferrer">GitHub</a>
+          <a href="https://ko-fi.com/pitilezard" target="_blank" rel="noreferrer">☕ Buy me a coffee</a>
+        </span>
         <nav>
           {(['key', 'scroll', 'copy', 'radio'] as const).map(m => (
             <button key={m} className={m === mode ? 'active' : ''} onClick={() => { stopPlayback(); setTyped(''); setMode(m) }}>
