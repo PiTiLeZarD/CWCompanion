@@ -46,6 +46,7 @@ export type Station = Op &
     marks: Mark[] // key-down times on the audio clock, for the waterfall
     busyUntil: number
     inbox: ((o: Over | null) => void) | null // set while listening for you
+    you?: string // your call as they copied it, while they're working you
     osc: OscillatorNode
     key: GainNode
     level: GainNode
@@ -249,6 +250,11 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
         rej(signal.reason)
       }
       const done = (o: Over | null) => {
+        // "DE <call>" while they're working you: they take your corrected call from then on
+        if (s.you && o?.de && o.de !== s.you && !nearCall(o.de, s.call)) {
+          trace(`${s.call} corrects your call: ${s.you} → ${o.de}`)
+          s.you = o.de
+        }
         clearTimeout(id)
         s.inbox = null
         signal.removeEventListener('abort', stop)
@@ -266,6 +272,9 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
       signal.addEventListener('abort', stop, { once: true })
     })
   }
+
+  /** Who's calling them: "THEM DE YOU K", "DE YOU", or just "YOU YOU". */
+  const callerIn = (s: Station, o: Over) => o.de ?? o.calls.find(c => !nearCall(c, s.call))
 
   /** Can this op copy you right now? Your power, their noise, a bit of luck (QSB). */
   const hears = (s: Station) => {
@@ -291,10 +300,10 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
           await say(s, msg.busy())
           continue
         }
-        // "THEM DE YOU K", "DE YOU", or just "YOU YOU"
-        const you = o.de ?? o.calls.find(c => !nearCall(c, s.call))
+        const you = callerIn(s, o)
         if (you && o.calls.every(c => nearCall(c, s.call) || c === you)) {
-          await qsoWithUser(s, you, o, true)
+          s.you = you
+          await qsoWithUser(s, o, true)
           if (Math.random() < 0.25) return // done for now
           await sleep(rand(1000, 3000))
           qrz = Math.random() < 0.6
@@ -356,7 +365,9 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     return r < (dx ? 0.6 : 0.3) ? 'quick' : r < (dx ? 0.7 : 0.55) ? 'ragchew' : 'standard'
   }
 
-  async function qsoWithUser(s: Station, you: string, first: Over, youCalledThem: boolean) {
+  /** s.you is set: the call they copied. */
+  async function qsoWithUser(s: Station, first: Over, youCalledThem: boolean) {
+    const you = () => s.you!
     slowDown(s, first)
     let name = first.name
     const rcvd = rst(s, s.youDbm, s.youSnr)
@@ -364,10 +375,10 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     const q: Qso = { call: s.call, sent: first.rst ?? '', rcvd, name: '', qth: '', status: 'open', wpm: s.wpm }
     onQso(q)
     try {
-      const info = () => msg.info(s, you, rcvd, new Date(), youCalledThem ? undefined : name)
-      const quick = () => msg.quick(s, you, rcvd, new Date())
-      const station = () => msg.station(s, you, name)
-      const bye = () => msg.bye(s, you, name)
+      const info = () => msg.info(s, you(), rcvd, new Date(), youCalledThem ? undefined : name)
+      const quick = () => msg.quick(s, you(), rcvd, new Date())
+      const station = () => msg.station(s, you(), name)
+      const bye = () => msg.bye(s, you(), name)
       const plans = { quick: [quick], standard: [info, bye], ragchew: [info, station, bye] }
       let style = pickStyle(s)
       trace(`${s.call} goes for a ${style} QSO`)
@@ -390,7 +401,7 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
         const o = await waitUser(s, 40_000)
         if (!o) {
           if (++silent > 1) return trace(`${s.call} gave up on you`)
-          await say(s, `${you} ?`)
+          await say(s, `${you()} ?`)
           continue
         }
         silent = 0
@@ -411,7 +422,7 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
         match(o)
         const plan = plans[style]
         if (o.bye || next >= plan.length) {
-          await say(s, sent === bye ? 'E E' : msg.lastBye(s, you, name))
+          await say(s, sent === bye ? 'E E' : msg.lastBye(s, you(), name))
           trace(`${s.call} logged the QSO`)
           q.status = 'logged'
           return
@@ -424,26 +435,27 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     } finally {
       if (q.status === 'open') q.status = 'abandoned' // gave up on you, or you left the band
       onQso(q)
+      s.you = undefined
     }
   }
 
-  /** Someone answering your CQ. */
-  async function responder(s: Station, you: string) {
-    let text = msg.answer(s, you)
+  /** Someone answering your CQ. s.you is set: the call they copied from it. */
+  async function responder(s: Station) {
+    let text = msg.answer(s, s.you!)
     let quiet = 0
     for (let n = 0; n < 5; n++) {
       if (text) await say(s, text)
       const o = await waitUser(s, 12_000)
       if (!o) {
         if (quiet++) return trace(`${s.call} leaves: no reply`)
-        text = msg.answer(s, you)
+        text = msg.answer(s, s.you!)
         continue
       }
-      if (o.calls.some(c => nearCall(c, s.call))) return qsoWithUser(s, you, o, false)
+      if (o.calls.some(c => nearCall(c, s.call))) return qsoWithUser(s, o, false)
       const other = o.calls.find(c => stations.some(x => x !== s && nearCall(c, x.call)))
       if (other) return trace(`${s.call} leaves: you answered ${other}`)
       // a partial that isn't theirs: stand by. Anything else unclear (?, AGN, QRZ, a busted call): call again.
-      text = !o.partial ? msg.answer(s, you) : s.call.includes(o.partial) ? `${s.call} ${s.call}` : ''
+      text = !o.partial ? msg.answer(s, s.you!) : s.call.includes(o.partial) ? `${s.call} ${s.call}` : ''
     }
     trace(`${s.call} leaves: gave up calling you`)
   }
@@ -497,10 +509,11 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
         if (Math.random() < 0.6) for (let i = Math.floor(rand(1, 3)); i > 0 && pile.length < 5; i--) pile.push(addStation(randomOp(new Date()), s.freq + rand(-120, 120)))
         for (const h of pile) run(say(h, msg.potaCall(h)))
         const o = await waitUser(s, rand(3500, 6000))
-        const you = o && (o.de ?? o.calls.find(c => !nearCall(c, s.call)))
+        const you = o && callerIn(s, o)
         // you get picked out of the pile more often with a strong signal
         if (o && you && (!pile.length || Math.random() < Math.min(0.7, 0.25 + s.youSnr / 40))) {
-          if (await workHunter(s, you)) worked++
+          s.you = you
+          if (await workHunter(s)) worked++
           continue
         }
         const h = pile.shift()
@@ -523,24 +536,30 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     }
   }
 
-  /** The activator works you: maybe a partial call first, your report, yours back, TU. */
-  async function workHunter(s: Station, you: string) {
+  /** The activator works you: maybe a partial call first, your report, yours back, TU. s.you is set: the call they copied out of the pile. */
+  async function workHunter(s: Station) {
     const q: Qso = { call: s.call, sent: '', rcvd: cut(rst(s, s.youDbm, s.youSnr)), name: '', qth: '', park: s.park, status: 'open', wpm: s.wpm }
     onQso(q)
     try {
       // a weak copy of your call: they send back what they got
       if (s.youSnr + rand(-3, 3) < 6) {
         trace(`${s.call} only got part of your call`)
-        await say(s, `${you.slice(0, Math.ceil(you.length / 2))}?`)
+        const part = s.you!.slice(0, Math.ceil(s.you!.length / 2))
+        await say(s, `${part}?`)
         const o = await waitUser(s, 8000)
-        if (!o || !(o.de === you || o.calls.includes(you))) return false
+        // you repeat your call: the full one, which may fix what they had
+        const full = o && (o.de ?? o.calls.find(c => c.startsWith(part)))
+        if (!full) return false
+        s.you = full
       }
-      const report = msg.potaReport(you, q.rcvd)
+      let report = msg.potaReport(s.you!, q.rcvd)
       await say(s, report)
       for (let n = 0; n < 3; n++) {
+        const had = s.you
         const o = await waitUser(s, 15_000)
         if (!o) return false
-        if (o.agn) {
+        if (o.agn || s.you !== had) {
+          if (s.you !== had) report = msg.potaReport(s.you!, q.rcvd) // you corrected your call: they confirm it
           await say(s, report)
           continue
         }
@@ -558,6 +577,7 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     } finally {
       if (q.status === 'open') q.status = 'abandoned'
       onQso(q)
+      s.you = undefined
     }
   }
 
@@ -629,7 +649,8 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
       if (Math.random() > 0.35 || link(op).youSnr + rand(-3, 3) < 3) continue
       const s = addStation(op, rx.vfo + rand(-80, 80))
       trace(`${who(s)} will answer your CQ`)
-      run(responder(s, you).finally(() => remove(s)))
+      s.you = you
+      run(responder(s).finally(() => remove(s)))
     }
   }
 
@@ -643,6 +664,7 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     listening.forEach(s => s.inbox!(o))
     const pota = o.cq && /\bPOTA\b/.test(o.text)
     if (o.cq && o.de) myCall = pota ? o.de : '' // a plain CQ means you've stopped activating
+    else if (myCall && o.de) myCall = o.de // activating and you corrected your call
     // you're activating: a QRZ or another CQ POTA brings in late arrivals (you've been spotted)
     if (myCall && (pota || /\bQRZ\b/.test(o.text))) spawnHunters(Math.round((plan.slots * weekend) / (hunters.size ? 10 : 3)))
     if (listening.length) return
