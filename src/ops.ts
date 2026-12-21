@@ -224,9 +224,9 @@ const norm = (k: keyof LogFields, v = '') => {
   return k === 'sent' || k === 'rcvd' ? t.replace(/N/g, '9').replace(/T/g, '0') : t
 }
 
-/** Your log entry against the QSO it most likely is: same call, a near call, or else the latest. me: your call, if you set it. */
+/** Your log entry against the QSO it most likely is: the latest with the same call, a near call, or any call. me: your call, if you set it. */
 export function checkQso(e: LogFields, qsos: Qso[], me = ''): { q?: Qso; check: Check } {
-  const q = qsos.find(q => q.call === norm('call', e.call)) ?? qsos.find(q => nearCall(norm('call', e.call), q.call)) ?? qsos.at(-1)
+  const q = qsos.findLast(q => q.call === norm('call', e.call)) ?? qsos.findLast(q => nearCall(norm('call', e.call), q.call)) ?? qsos.at(-1)
   if (!q) return { check: { valid: false, note: 'not valid: nobody worked you', wrong: {} } }
   const wrong: Partial<LogFields> = {}
   for (const k of FIELDS) if (norm(k, e[k]) !== norm(k, q[k])) wrong[k] = q[k] || '—'

@@ -135,6 +135,9 @@ test('ops: checking your log against what happened', async () => {
   assert.ok(!checkQso({ ...q }, []).check.valid)
   assert.ok(checkQso({ ...q, sent: '339', rcvd: '599' }, [q]).check.note.includes('swapped'))
   assert.deepEqual(checkQso({ ...q, name: '', qth: '' }, [{ ...q, name: '', qth: '' }]).check.wrong, {}) // quick QSO: nothing to copy
+  const retried = [{ ...q, status: 'abandoned' as const }, q] // gave up once, then worked them
+  assert.ok(checkQso(q, retried).check.valid)
+  assert.equal(checkQso({ ...q, call: 'AA5V' }, retried).q, q) // near call: the latest too
   const heBusted = { ...q, you: 'VK4AL' }
   assert.ok(!checkQso(q, [heBusted], 'vk4ale').check.valid) // they logged your call wrong
   assert.ok(checkQso(q, [{ ...q, you: 'VK4ALE' }], 'VK4ALE').check.valid)
