@@ -110,7 +110,7 @@ function CopyDrill({ s, typed, setTyped }: { s: Settings; typed: string; setType
     setResult(null)
     startedAt.current = performance.now()
     play(t, s.wpm, s.effWpm)
-    input.current?.focus()
+    setTimeout(() => input.current?.focus())
   }
 
   function check() {
