@@ -1,0 +1,338 @@
+import type { Station, World } from './band.ts'
+import { distanceKm } from './geo.ts'
+import { msg, nearCall, pick, rand, randomOp, rst, type Op, type Over, type Qso } from './ops.ts'
+import type { BandPlan } from './propagation.ts'
+import { trace } from './trace.ts'
+
+/** Ragchew vs quick bias per band: >1 chattier, <1 more DX-style. */
+const CHAT: Record<string, number> = { '160m': 0.7, '80m': 1.25, '40m': 1.25, '20m': 0.8, '15m': 0.8, '10m': 0.8, '12m': 0.9 }
+
+/** What the scripts need from the band. Everything async rejects when the band is switched off. */
+type Deps = {
+  plan: BandPlan
+  world: World
+  stations: Station[]
+  addStation: (op: Op, freq: number) => Station
+  remove: (s: Station) => void
+  sleep: (ms: number) => Promise<void>
+  run: (p: Promise<unknown>) => void // in the background
+  send: (s: Station, text: string) => Promise<void> // right away
+  say: (s: Station, text: string) => Promise<void> // after a reaction time, and not over you
+  waitUser: (s: Station, ms: number) => Promise<Over | null> // your next over, null on timeout
+  myCall: () => string // your call while you activate a park, '' otherwise
+  onQso: (q: Qso) => void
+}
+
+/** What stations say and when: CQs, QSOs with you and each other, POTA. No audio or clock in here, so it runs in tests. */
+export function qsoScripts({ plan, world, stations, addStation, remove, sleep, run, send, say, waitUser, myCall, onQso }: Deps) {
+  /** Who's calling them: "THEM DE YOU K", "DE YOU", or just "YOU YOU". */
+  const callerIn = (s: Station, o: Over) => o.de ?? o.calls.find(c => !nearCall(c, s.call))
+
+  /** A QSO with you, open until the script marks it logged. If it ends any other way (they gave up, you left the band), it's abandoned. */
+  async function withQso<T>(s: Station, fields: Pick<Qso, 'sent' | 'rcvd' | 'park'>, script: (q: Qso) => Promise<T>) {
+    const q: Qso = { call: s.call, name: '', qth: '', status: 'open', wpm: s.wpm, ...fields }
+    onQso(q)
+    try {
+      return await script(q)
+    } finally {
+      if (q.status === 'open') q.status = 'abandoned'
+      onQso(q)
+      s.you = undefined
+    }
+  }
+
+  async function cqer(s: Station) {
+    const patience = Math.round(rand(3, 10))
+    let qrz = false
+    for (let n = 0; n < patience; n++) {
+      // after a QSO they stay on frequency: a QRZ first, then back to CQ
+      await send(s, qrz ? pick([`QRZ? DE ${s.call} K`, `QRZ DE ${s.call}`, `QRZ?`]) : msg.cq(s))
+      qrz = false
+      const o = await waitUser(s, rand(3500, 7000))
+      if (o) {
+        if (o.qrl || o.cq) {
+          await say(s, msg.busy())
+          continue
+        }
+        const you = callerIn(s, o)
+        if (you && o.calls.every(c => nearCall(c, s.call) || c === you)) {
+          s.you = you
+          await qsoWithUser(s, o, true)
+          if (Math.random() < 0.25) return // done for now
+          await sleep(rand(1000, 3000))
+          qrz = Math.random() < 0.6
+          n = 0
+          continue
+        }
+        trace(`${s.call} couldn't tell who called`)
+        await say(s, 'QRZ?')
+        continue
+      }
+      if (Math.random() < 0.15) {
+        // someone else answers
+        const b = addStation(randomOp(new Date()), s.freq + rand(-40, 40))
+        try {
+          await say(b, msg.answer(b, s.call))
+          await simQso(s, b)
+        } finally {
+          remove(b)
+        }
+        if (Math.random() < 0.4) return
+        await sleep(rand(1000, 3000))
+        qrz = Math.random() < 0.6
+        n = 0
+      }
+    }
+  }
+
+  async function simQso(a: Station, b: Station, from = 0) {
+    const d = new Date()
+    const r = () => pick(['599', '579', '589', '559', '569', '449', '339'])
+    const overs: [Station, string][] = [
+      [a, msg.info(a, b.call, r(), d)],
+      [b, msg.info(b, a.call, r(), d, a.name)],
+      ...(Math.random() < 0.6
+        ? ([
+            [a, msg.station(a, b.call, b.name)],
+            [b, msg.station(b, a.call, a.name)],
+          ] as [Station, string][])
+        : []),
+      [a, msg.bye(a, b.call, b.name)],
+      [b, msg.lastBye(b, a.call, a.name)],
+    ]
+    for (const [s, text] of overs.slice(from)) await say(s, text)
+  }
+
+  /** QRS slows them by 6 wpm; "more spacing" stretches the gaps between letters and words. True if you asked for either. */
+  function slowDown(s: Station, o: Over) {
+    const spacing = /\bSPAC/.test(o.text)
+    if (o.qrs) s.wpm = Math.max(10, s.wpm - 6)
+    if (spacing) s.eff = Math.max(5, Math.min(s.eff, s.wpm) - 5)
+    if (o.qrs || spacing) trace(`${s.call} slows to ${s.wpm} wpm${s.eff < s.wpm ? `, spaced to ${s.eff}` : ''}`)
+    return o.qrs || spacing
+  }
+
+  /** How much they want to say: DX and weak signals keep it short. Roughly 40% quick, 40% standard, 20% ragchew overall.
+   *  The band nudges it: 80/40 m chattier, 20/15/10 m and 160 m more DX-style. Mild on purpose, every band gets every style. */
+  function pickStyle(s: Station): 'quick' | 'standard' | 'ragchew' {
+    const dx = distanceKm(s.loc, world.me) > 8000 || s.youSnr < 6
+    const w = CHAT[plan.name] ?? 1
+    const quick = (dx ? 0.6 : 0.3) / w
+    const r = Math.random()
+    return r < quick ? 'quick' : r < quick + (dx ? 0.1 : 0.25) * w ? 'ragchew' : 'standard'
+  }
+
+  /** s.you is set: the call they copied. */
+  async function qsoWithUser(s: Station, first: Over, youCalledThem: boolean) {
+    const you = () => s.you!
+    slowDown(s, first)
+    let name = first.name
+    const rcvd = rst(s, s.youDbm, s.youSnr)
+    // name and QTH only count once they've actually sent them
+    return withQso(s, { sent: first.rst ?? '', rcvd }, async q => {
+      const info = () => msg.info(s, you(), rcvd, new Date(), youCalledThem ? undefined : name)
+      const quick = () => msg.quick(s, you(), rcvd, new Date())
+      const station = () => msg.station(s, you(), name)
+      const bye = () => msg.bye(s, you(), name)
+      const plans = { quick: [quick], standard: [info, bye], ragchew: [info, station, bye] }
+      let style = pickStyle(s)
+      trace(`${s.call} goes for a ${style} QSO`)
+      // they match you: a chatty over keeps a quick op for one more over, a bare report makes a standard op wrap up
+      const match = (o: Over) => {
+        const chatty = !!o.name || /\b(QTH|RIG|ANT|PWR|WX)\b/.test(o.text)
+        const was = style
+        if (style === 'quick' && chatty) style = 'standard'
+        else if (style !== 'quick' && !chatty && o.rst) style = 'quick' // a report with no chat: they wrap up
+        if (style !== was) trace(`${s.call} switches to a ${style} QSO to match you`)
+      }
+      if (!youCalledThem) match(first) // you answered with your report already
+      let sent = plans[style][0]
+      let last = sent()
+      if (sent === info) Object.assign(q, { name: s.name, qth: s.qth })
+      let next = 1
+      await say(s, last)
+      let silent = 0
+      while (true) {
+        const o = await waitUser(s, 40_000)
+        if (!o) {
+          if (++silent > 1) return trace(`${s.call} gave up on you`)
+          await say(s, `${you()} ?`)
+          continue
+        }
+        silent = 0
+        // nothing but stray letters: ask again rather than guess
+        if (!o.bye && !o.agn && !o.text.split(' ').some(w => w.length > 1 && w !== 'BK')) {
+          trace(`${s.call} couldn't copy that`)
+          await say(s, pick(['AGN?', 'PSE AGN', '?']))
+          continue
+        }
+        const slower = slowDown(s, o)
+        // "PSE AGN", or "QRS PSE" with nothing else in it: the same over again (slower if asked)
+        if (o.agn || (slower && !o.rst && !o.name && !o.bye && !o.calls.length)) {
+          await say(s, last)
+          continue
+        }
+        name ??= o.name
+        q.sent ||= o.rst ?? ''
+        match(o)
+        const plan = plans[style]
+        if (o.bye || next >= plan.length) {
+          await say(s, sent === bye ? 'E E' : msg.lastBye(s, you(), name))
+          trace(`${s.call} logged the QSO with ${s.you}`)
+          Object.assign(q, { status: 'logged', you: s.you })
+          return
+        }
+        sent = plan[next++]
+        last = sent()
+        if (sent === info) Object.assign(q, { name: s.name, qth: s.qth })
+        await say(s, last)
+      }
+    })
+  }
+
+  /** Someone answering your CQ. s.you is set: the call they copied from it. */
+  async function responder(s: Station) {
+    let text = msg.answer(s, s.you!)
+    let quiet = 0
+    for (let n = 0; n < 5; n++) {
+      if (text) await say(s, text)
+      const o = await waitUser(s, 12_000)
+      if (!o) {
+        if (quiet++) return trace(`${s.call} leaves: no reply`)
+        text = msg.answer(s, s.you!)
+        continue
+      }
+      if (o.calls.some(c => nearCall(c, s.call))) return qsoWithUser(s, o, false)
+      const other = o.calls.find(c => stations.some(x => x !== s && nearCall(c, x.call)))
+      if (other) return trace(`${s.call} leaves: you answered ${other}`)
+      // a partial that isn't theirs: stand by. Anything else unclear (?, AGN, QRZ, a busted call): call again.
+      text = !o.partial ? msg.answer(s, s.you!) : s.call.includes(o.partial) ? `${s.call} ${s.call}` : ''
+    }
+    trace(`${s.call} leaves: gave up calling you`)
+  }
+
+  // ---- POTA ----
+  const cut = (r: string) => r.replace(/9/g, 'N')
+
+  /** An activator in a park, running a pile-up. You're one of the hunters, if you call. */
+  async function activator(s: Station) {
+    const pile: Station[] = []
+    try {
+      let quiet = 0
+      let cq = true
+      for (let worked = 0; quiet < 3 && worked < 25; ) {
+        if (cq) await send(s, msg.potaCq(s))
+        cq = false
+        // other hunters on frequency call, on top of each other; more show up on a busy band
+        if (Math.random() < 0.6) for (let i = Math.floor(rand(1, 3)); i > 0 && pile.length < 5; i--) pile.push(addStation(randomOp(new Date()), s.freq + rand(-120, 120)))
+        for (const h of pile) run(say(h, msg.potaCall(h)))
+        const o = await waitUser(s, rand(3500, 6000))
+        const you = o && callerIn(s, o)
+        // you get picked out of the pile more often with a strong signal
+        if (o && you && (!pile.length || Math.random() < Math.min(0.7, 0.25 + s.youSnr / 40))) {
+          s.you = you
+          if (await workHunter(s)) worked++
+          continue
+        }
+        const h = pile.shift()
+        if (!h) {
+          quiet++
+          cq = true
+          continue
+        }
+        quiet = 0
+        await say(s, msg.potaReport(h.call, cut(rst(s, h.dbm, 20))))
+        await say(h, msg.potaHunterReply(cut(rst(h, s.dbm, 20))))
+        await say(s, msg.potaTu(s))
+        remove(h)
+        worked++
+      }
+      if (Math.random() < 0.5) await say(s, `QRT TU ALL 73 DE ${s.call}`)
+    } finally {
+      pile.forEach(remove)
+    }
+  }
+
+  /** The activator works you: maybe a partial call first, your report, yours back, TU. s.you is set: the call they copied out of the pile. */
+  async function workHunter(s: Station) {
+    return withQso(s, { sent: '', rcvd: cut(rst(s, s.youDbm, s.youSnr)), park: s.park }, async q => {
+      // a weak copy of your call: they send back what they got
+      if (s.youSnr + rand(-3, 3) < 6) {
+        trace(`${s.call} only got part of your call`)
+        const part = s.you!.slice(0, Math.ceil(s.you!.length / 2))
+        await say(s, `${part}?`)
+        const o = await waitUser(s, 8000)
+        // you repeat your call: the full one, which may fix what they had
+        const full = o && (o.de ?? o.calls.find(c => c.startsWith(part)))
+        if (!full) return false
+        s.you = full
+      }
+      let report = msg.potaReport(s.you!, q.rcvd)
+      await say(s, report)
+      for (let n = 0; n < 3; n++) {
+        const had = s.you
+        const o = await waitUser(s, 15_000)
+        if (!o) return false
+        if (o.agn || s.you !== had) {
+          if (s.you !== had) report = msg.potaReport(s.you!, q.rcvd) // you corrected your call: they confirm it
+          await say(s, report)
+          continue
+        }
+        q.sent ||= o.rst ?? ''
+        if (!q.sent) {
+          await say(s, 'RST?')
+          continue
+        }
+        await say(s, msg.potaTu(s))
+        Object.assign(q, { status: 'logged', you: s.you })
+        trace(`${s.call} logged you as ${s.you}`)
+        return true
+      }
+      return false
+    })
+  }
+
+  // an over that opens the frequency again: QRZ, CQ, 73, or TU with no call in it
+  const opens = (o: Over) => /\b(QRZ|CQ)\b/.test(o.text) || o.bye || (/\bTU\b/.test(o.text) && !o.calls.some(c => c !== myCall())) || o.text === '?'
+
+  /** A hunter calling you: calls until you work them, stands by while you work someone else, gives up after a few tries. */
+  async function hunter(s: Station) {
+    for (let n = 0, patience = Math.round(rand(3, 7)); n < patience; n++) {
+      await sleep(rand(100, 1500)) // everyone jumps in at slightly different times
+      await send(s, msg.potaCall(s))
+      let o = await waitUser(s, 12_000)
+      if (!o) return trace(`${s.call} stops calling you`)
+      const others = o.calls.filter(c => c !== myCall())
+      if (others.some(c => nearCall(c, s.call))) return huntQso(s, o)
+      // a partial that isn't them, or you're working someone else: stand by until you open up again
+      const notMe = o.partial ? !s.call.includes(o.partial) : others.length > 0
+      while (notMe && o && !opens(o)) o = await waitUser(s, 30_000)
+      if (!o) return trace(`${s.call} stops calling you`)
+    }
+    trace(`${s.call} gives up on you`)
+  }
+
+  /** You work a hunter: they correct a busted call, wait for your report, send theirs. */
+  async function huntQso(s: Station, first: Over) {
+    const r = cut(rst(s, s.youDbm, s.youSnr))
+    return withQso(s, { sent: first.rst ?? '', rcvd: r }, async q => {
+      let ask = first.calls.includes(s.call) ? '' : `DE ${s.call} ${s.call}`
+      for (let n = 0; (ask || !q.sent) && n < 3; n++) {
+        await say(s, ask || 'R R')
+        const o = await waitUser(s, 15_000)
+        if (!o) return
+        q.sent = o.rst ?? q.sent
+        ask = ''
+      }
+      if (!q.sent) return trace(`${s.call} never got a report from you`)
+      const reply = msg.potaHunterReply(r)
+      await say(s, reply)
+      Object.assign(q, { status: 'logged', you: myCall() })
+      trace(`${s.call} logged you as ${myCall()}`)
+      const o = await waitUser(s, 10_000) // done, unless you ask again
+      if (o?.agn) await say(s, reply)
+    })
+  }
+
+  return { cqer, simQso, responder, activator, hunter }
+}
