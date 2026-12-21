@@ -34,7 +34,8 @@ export function startKeyer(get: () => { wpm: number; keyer: KeyerMode }, onCharC
   }
   const sidetone = voice()
   let ditDown = false, dahDown = false, ditMem = false, dahMem = false
-  let busy = false, squeezed = false, last = '', sym = '', nextT = 0, downAt = 0
+  let busy = false, squeezed = false, last = '', sym = '', nextT = 0
+  let downAt = -1 // when the straight key went down; -1 while it's up (0 is a real time: the audio clock starts there)
   let gaps: number[] = []
   // for the trace: silence before this letter (in units), its first key-down, and paddle presses/releases since the last letter
   let lastEnd = 0, gapU = 0, letterT = 0, cfg = ''
@@ -124,6 +125,17 @@ export function startKeyer(get: () => { wpm: number; keyer: KeyerMode }, onCharC
     setTimeout(next, Math.max(0, (nextT - now()) * 1000 - 15))
   }
 
+  const releaseStraight = () => {
+    if (downAt < 0) return // already ended by a blur
+    const t = now()
+    sidetone.off(t)
+    tx(downAt, t)
+    lastEnd = t
+    sym += t - downAt < 2 * unitSec(get().wpm) ? '.' : '-'
+    downAt = -1
+    scheduleGaps(2.5 * unitMs(), wordMs())
+  }
+
   function onKey(e: KeyboardEvent) {
     const isDit = DIT.includes(e.code)
     if (!isDit && !DAH.includes(e.code)) return
@@ -142,14 +154,7 @@ export function startKeyer(get: () => { wpm: number; keyer: KeyerMode }, onCharC
         if (!sym) letterAt(downAt)
         sidetone.on(downAt)
         tx(downAt, downAt + 60) // until released
-      } else {
-        const t = now()
-        sidetone.off(t)
-        tx(downAt, t)
-        lastEnd = t
-        sym += t - downAt < 2 * unitSec(get().wpm) ? '.' : '-'
-        scheduleGaps(2.5 * unitMs(), wordMs())
-      }
+      } else releaseStraight()
       return
     }
 
@@ -167,9 +172,10 @@ export function startKeyer(get: () => { wpm: number; keyer: KeyerMode }, onCharC
     if (down && !busy) next()
   }
 
-  // a key released while the window is unfocused never sends keyup: don't leave a paddle stuck
+  // a key released while the window is unfocused never sends keyup: don't leave a paddle or the transmitter stuck
   const onBlur = () => {
     ditDown = dahDown = ditMem = dahMem = squeezed = false
+    releaseStraight()
     sidetone.silence()
   }
 
@@ -177,8 +183,8 @@ export function startKeyer(get: () => { wpm: number; keyer: KeyerMode }, onCharC
   window.addEventListener('keyup', onKey)
   window.addEventListener('blur', onBlur)
   return () => {
-    clearGaps()
     onBlur()
+    clearGaps() // after onBlur, which may schedule some
     window.removeEventListener('keydown', onKey)
     window.removeEventListener('keyup', onKey)
     window.removeEventListener('blur', onBlur)

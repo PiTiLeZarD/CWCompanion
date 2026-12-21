@@ -202,6 +202,26 @@ test('keyer: iambic A vs B on a squeezed C', async () => {
   assert.equal(nextElement('.', true, false, false, false), '.') // single paddle repeats
 })
 
+test('keyer: losing focus ends an open straight-key press', async () => {
+  const param = { setTargetAtTime() {}, cancelScheduledValues() {}, setValueAtTime() {} }
+  const node = { gain: param, start() {}, connect: (n: unknown) => n }
+  const ctx = { currentTime: 0, createOscillator: () => node, createGain: () => node }
+  const win = new EventTarget()
+  Object.assign(globalThis, { window: win, AudioContext: function () { return ctx } })
+  const { startKeyer, keyerBus } = await import('./keyer.ts')
+  const sent: number[][] = []
+  keyerBus.addEventListener('tx', e => sent.push((e as CustomEvent).detail))
+  const key = (type: string) => win.dispatchEvent(Object.assign(new Event(type), { code: 'ControlLeft' }))
+  const stop = startKeyer(() => ({ wpm: 20, keyer: 'straight' }), () => {})
+  key('keydown')
+  ctx.currentTime = 1
+  win.dispatchEvent(new Event('blur'))
+  ctx.currentTime = 2
+  key('keyup') // released after coming back: already ended
+  stop()
+  assert.deepEqual(sent, [[0, 60], [0, 1]])
+})
+
 test('score: open-ended, for text still scrolling in', () => {
   const s = score('CQ CQ DE K1ABC K1ABC K', 'CQ CQ DX', true)
   assert.equal(s.total, 8) // only what you've reached counts
