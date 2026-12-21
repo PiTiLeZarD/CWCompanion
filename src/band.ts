@@ -185,8 +185,9 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
   }
 
   // ---- async helpers: everything rejects when the band is switched off ----
-  const sleep = (ms: number) =>
-    new Promise<void>((res, rej) => {
+  const sleep = async (ms: number) => {
+    await ctx.resume() // pending until the first click or key: nobody sends while the audio clock is stopped
+    return new Promise<void>((res, rej) => {
       signal.throwIfAborted()
       const stop = () => {
         clearTimeout(id)
@@ -198,6 +199,7 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
       }, ms)
       signal.addEventListener('abort', stop, { once: true })
     })
+  }
 
   const run = (p: Promise<unknown>) =>
     p.catch(e => {
