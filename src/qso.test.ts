@@ -14,7 +14,12 @@ function setup(t: TestContext, overs: (string | null | Error)[]) {
   const sent: string[] = []
   const log: Qso[] = [] // one entry per QSO, however often it's updated
   const statuses: string[] = []
-  const key = async (_: Station, text: string) => void sent.push(text)
+  let told: Qso | undefined // the QSO as last announced
+  const allTold = () => assert.deepEqual(told, log.at(-1), 'a change to the QSO was not announced')
+  const key = async (_: Station, text: string) => {
+    allTold()
+    sent.push(text)
+  }
   const scripts = qsoScripts({
     plan: { name: '20m' } as Parameters<typeof qsoScripts>[0]['plan'],
     world: { me: { lat: 40, lon: -75 }, watts: 100 } as Parameters<typeof qsoScripts>[0]['world'],
@@ -26,6 +31,7 @@ function setup(t: TestContext, overs: (string | null | Error)[]) {
     send: key,
     say: key,
     waitUser: async () => {
+      allTold()
       const o = overs.shift()
       if (o instanceof Error) throw o
       return o ? parseOver(o) : null
@@ -33,7 +39,8 @@ function setup(t: TestContext, overs: (string | null | Error)[]) {
     myCall: () => 'VK4ALE',
     onQso: q => {
       if (!log.includes(q)) log.push(q)
-      statuses.push(q.status)
+      if (statuses.at(-1) !== q.status) statuses.push(q.status)
+      told = { ...q }
     },
   })
   return { s, sent, log, statuses, ...scripts }

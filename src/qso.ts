@@ -28,6 +28,9 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
   /** Who's calling them: "THEM DE YOU K", "DE YOU", or just "YOU YOU". */
   const callerIn = (s: Station, o: Over) => o.de ?? o.calls.find(c => !nearCall(c, s.call))
 
+  /** Every change to a QSO goes through here: the log only redraws when it's told. */
+  const update = (q: Qso, changes: Partial<Qso>) => onQso(Object.assign(q, changes))
+
   /** A QSO with you, open until the script marks it logged. If it ends any other way (they gave up, you left the band), it's abandoned. */
   async function withQso<T>(s: Station, fields: Pick<Qso, 'sent' | 'rcvd' | 'park'>, script: (q: Qso) => Promise<T>) {
     const q: Qso = { call: s.call, name: '', qth: '', status: 'open', wpm: s.wpm, ...fields }
@@ -148,7 +151,7 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
       if (!youCalledThem) match(first) // you answered with your report already
       let sent = plans[style][0]
       let last = sent()
-      if (sent === info) Object.assign(q, { name: s.name, qth: s.qth })
+      if (sent === info) update(q, { name: s.name, qth: s.qth })
       let next = 1
       await say(s, last)
       let silent = 0
@@ -173,18 +176,18 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
           continue
         }
         name ??= o.name
-        q.sent ||= o.rst ?? ''
+        update(q, { sent: q.sent || (o.rst ?? '') })
         match(o)
         const plan = plans[style]
         if (o.bye || next >= plan.length) {
           await say(s, sent === bye ? 'E E' : msg.lastBye(s, you(), name))
           trace(`${s.call} logged the QSO with ${s.you}`)
-          Object.assign(q, { status: 'logged', you: s.you })
+          update(q, { status: 'logged', you: s.you })
           return
         }
         sent = plan[next++]
         last = sent()
-        if (sent === info) Object.assign(q, { name: s.name, qth: s.qth })
+        if (sent === info) update(q, { name: s.name, qth: s.qth })
         await say(s, last)
       }
     })
@@ -278,13 +281,13 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
           await say(s, report)
           continue
         }
-        q.sent ||= o.rst ?? ''
+        update(q, { sent: q.sent || (o.rst ?? '') })
         if (!q.sent) {
           await say(s, 'RST?')
           continue
         }
         await say(s, msg.potaTu(s))
-        Object.assign(q, { status: 'logged', you: s.you })
+        update(q, { status: 'logged', you: s.you })
         trace(`${s.call} logged you as ${s.you}`)
         return true
       }
@@ -321,13 +324,13 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
         await say(s, ask || 'R R')
         const o = await waitUser(s, 15_000)
         if (!o) return
-        q.sent = o.rst ?? q.sent
+        update(q, { sent: o.rst ?? q.sent })
         ask = ''
       }
       if (!q.sent) return trace(`${s.call} never got a report from you`)
       const reply = msg.potaHunterReply(r)
       await say(s, reply)
-      Object.assign(q, { status: 'logged', you: myCall() })
+      update(q, { status: 'logged', you: myCall() })
       trace(`${s.call} logged you as ${myCall()}`)
       const o = await waitUser(s, 10_000) // done, unless you ask again
       if (o?.agn) await say(s, reply)

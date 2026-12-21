@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { now } from './audio.ts'
 import { HANDOVER_MS, OVER_END_MS, passCenter, sUnits, startBand, type Band, type QsoLog, type World } from './band.ts'
 import { checkQso, type Check, type LogFields, type Qso } from './ops.ts'
@@ -31,6 +31,79 @@ const meterPos = (dbm: number) => Math.min(1, Math.max(0, (dbm + 127) / 94)) // 
 const clampVfo = (p: BandPlan, f: number) => Math.min(p.hi, Math.max(p.lo, Math.round(f / 10) * 10))
 const load = <T,>(key: string, fallback: T): T => ({ ...fallback, ...JSON.parse(localStorage.getItem(key) ?? '{}') })
 
+type LogEntry = QsoLog & { check?: Check; truth?: Qso; myPark?: string; myCall: string }
+
+// checked live against the QSO it matched, so logging mid-QSO updates once it ends
+const checkOf = (q: LogEntry) => (q.truth ? checkQso(q, [q.truth], q.myCall).check : q.check)
+
+/** Memoized: Radio redraws on every keyed letter and tuning step, the log only when it changes. */
+const LogTable = memo(function LogTable({ log, setLog }: { log: LogEntry[]; setLog: Dispatch<SetStateAction<LogEntry[]>> }) {
+  // your entry, and if it was wrong, what it should have been
+  const cell = (q: LogEntry, k: keyof LogFields) => {
+    const fix = checkOf(q)?.wrong[k]
+    return fix === undefined ? q[k] : (
+      <>
+        <span className="bad">{q[k] || '—'}</span> <span className="fix">{fix}</span>
+      </>
+    )
+  }
+  return (
+    <table className="log">
+      <thead>
+        <tr>
+          <th>UTC</th>
+          <th>Band</th>
+          <th>Call</th>
+          <th>Sent</th>
+          <th>Rcvd</th>
+          <th>WPM</th>
+          <th />
+        </tr>
+      </thead>
+      {log.map((q, i) => {
+        const c = checkOf(q)
+        // second line: only the fields that were logged or should have been
+        const extra = (['name', 'qth', 'park'] as const).filter(k => q[k] || c?.wrong[k] !== undefined)
+        return (
+          <tbody key={i}>
+            {(i === 0 || q.date !== log[i - 1].date) && (
+              <tr className="date">
+                <td colSpan={7}>{q.date ?? 'Earlier'}</td>
+              </tr>
+            )}
+            <tr>
+              <td>{q.utc}</td>
+              <td>
+                {q.band} {(q.freq / 1000).toFixed(1)}
+              </td>
+              <td className="call">{cell(q, 'call')}</td>
+              <td>{cell(q, 'sent')}</td>
+              <td>{cell(q, 'rcvd')}</td>
+              <td>{q.truth?.wpm}</td>
+              <td>
+                <button className="del" title="Delete this entry" aria-label={`Delete ${q.call}`} onClick={() => setLog(l => l.filter(x => x !== q))}>
+                  ×
+                </button>
+              </td>
+            </tr>
+            <tr className="more">
+              <td />
+              <td colSpan={6}>
+                {extra.map(k => (
+                  <span key={k} className="field">
+                    {{ name: 'Name', qth: 'QTH', park: 'Park' }[k]} {cell(q, k)}
+                  </span>
+                ))}
+                <span className={`field ${c?.valid ? 'fix' : c ? 'bad-note' : ''}`}>{c?.note}</span>
+              </td>
+            </tr>
+          </tbody>
+        )
+      })}
+    </table>
+  )
+})
+
 export default function Radio({ pitch }: { pitch: number }) {
   const [cfg, setCfg] = useState(() => load('radio', { band: '40m', grid: '', watts: 5, width: 500, step: 10, scratch: false, decoder: false, park: '', call: '' }))
   const plan = BANDS.find(b => b.name === cfg.band) ?? BANDS[2]
@@ -44,7 +117,7 @@ export default function Radio({ pitch }: { pitch: number }) {
   const [rxText, setRxText] = useState('')
   const [copied, setCopied] = useState(false)
   const [scratch, setScratch] = useState(() => localStorage.getItem('scratch') ?? '')
-  const [log, setLog] = useState<(QsoLog & { check?: Check; truth?: Qso; myPark?: string; myCall: string })[]>(() =>
+  const [log, setLog] = useState<LogEntry[]>(() =>
     // a QSO still open when the page closed can never finish now
     JSON.parse(localStorage.getItem('qsolog') ?? '[]', (k, v) => (k === 'status' && v === 'open' ? 'abandoned' : v))
       // entries from before myCall was saved: keep the call they're judged by today
@@ -93,7 +166,7 @@ export default function Radio({ pitch }: { pitch: number }) {
       { vfo, width, pitch, af },
       q => {
         if (!qsos.current.includes(q)) qsos.current.push(q)
-        setLog(l => [...l]) // a QSO you already logged may have just ended: recheck it
+        setLog(l => [...l]) // a QSO you already logged may have changed: recheck it
       },
       c => live.current.decoder && setRxText(t => (t + c).replace(/ +/g, ' ').slice(-80)),
     )
@@ -214,23 +287,12 @@ export default function Radio({ pitch }: { pitch: number }) {
     setLog(l => [{ ...e, utc: iso.slice(11, 16), date: iso.slice(0, 10), band: plan.name, freq: vfo, truth: q, check, myPark: cfg.park || undefined, myCall: cfg.call }, ...l])
     setEntry(blank)
   }
-  // your entry, and if it was wrong, what it should have been
-  // checked live against the QSO it matched, so logging mid-QSO updates once it ends
-  const checkOf = (q: (typeof log)[number]) => (q.truth ? checkQso(q, [q.truth], q.myCall).check : q.check)
   // POTA: 10 valid QSOs from the park in one UTC day; the same call twice on one band is a dupe
-  const activation = (park: string) => {
-    const today = new Date().toISOString().slice(0, 10)
-    const n = new Set(log.filter(e => e.date === today && e.myPark === park && checkOf(e)?.valid).map(e => `${e.call}/${e.band}`)).size
-    return n >= 10 ? `${park} activated: ${n} QSOs today` : `${park}: ${n}/10 QSOs today`
-  }
-  const cell = (q: (typeof log)[number], k: keyof LogFields) => {
-    const fix = checkOf(q)?.wrong[k]
-    return fix === undefined ? q[k] : (
-      <>
-        <span className="bad">{q[k] || '—'}</span> <span className="fix">{fix}</span>
-      </>
-    )
-  }
+  const today = utc.toISOString().slice(0, 10)
+  const activation = useMemo(() => {
+    const n = new Set(log.filter(e => e.date === today && e.myPark === cfg.park && checkOf(e)?.valid).map(e => `${e.call}/${e.band}`)).size
+    return n >= 10 ? `${cfg.park} activated: ${n} QSOs today` : `${cfg.park}: ${n}/10 QSOs today`
+  }, [log, cfg.park, today])
 
   const span = plan.hi - plan.lo
   const pct = (f: number) => `${((f - plan.lo) / span) * 100}%`
@@ -443,64 +505,10 @@ export default function Radio({ pitch }: { pitch: number }) {
         <button type="submit" disabled={!entry.call.trim()}>
           Log
         </button>
-        {cfg.park && <span className="hint">{activation(cfg.park)}</span>}
+        {cfg.park && <span className="hint">{activation}</span>}
       </form>
 
-      {log.length > 0 && (
-        <table className="log">
-          <thead>
-            <tr>
-              <th>UTC</th>
-              <th>Band</th>
-              <th>Call</th>
-              <th>Sent</th>
-              <th>Rcvd</th>
-              <th>WPM</th>
-              <th />
-            </tr>
-          </thead>
-          {log.map((q, i) => {
-            const c = checkOf(q)
-            // second line: only the fields that were logged or should have been
-            const extra = (['name', 'qth', 'park'] as const).filter(k => q[k] || c?.wrong[k] !== undefined)
-            return (
-              <tbody key={i}>
-                {(i === 0 || q.date !== log[i - 1].date) && (
-                  <tr className="date">
-                    <td colSpan={7}>{q.date ?? 'Earlier'}</td>
-                  </tr>
-                )}
-                <tr>
-                  <td>{q.utc}</td>
-                  <td>
-                    {q.band} {(q.freq / 1000).toFixed(1)}
-                  </td>
-                  <td className="call">{cell(q, 'call')}</td>
-                  <td>{cell(q, 'sent')}</td>
-                  <td>{cell(q, 'rcvd')}</td>
-                  <td>{q.truth?.wpm}</td>
-                  <td>
-                    <button className="del" title="Delete this entry" aria-label={`Delete ${q.call}`} onClick={() => setLog(l => l.filter(x => x !== q))}>
-                      ×
-                    </button>
-                  </td>
-                </tr>
-                <tr className="more">
-                  <td />
-                  <td colSpan={6}>
-                    {extra.map(k => (
-                      <span key={k} className="field">
-                        {{ name: 'Name', qth: 'QTH', park: 'Park' }[k]} {cell(q, k)}
-                      </span>
-                    ))}
-                    <span className={`field ${c?.valid ? 'fix' : c ? 'bad-note' : ''}`}>{c?.note}</span>
-                  </td>
-                </tr>
-              </tbody>
-            )
-          })}
-        </table>
-      )}
+      {log.length > 0 && <LogTable log={log} setLog={setLog} />}
     </section>
   )
 }

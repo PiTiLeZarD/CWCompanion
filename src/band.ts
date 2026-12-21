@@ -71,7 +71,7 @@ export type Rx = { vfo: number; width: number; pitch: number; af: number }
 export type World = { me: LatLon; watts: number; solar: Solar }
 export type QsoLog = LogFields & { utc: string; date?: string; band: string; freq: number } // date: UTC, missing on entries from before it was kept
 
-/** onQso: a QSO with you started or ended. The same object is updated as it goes (what they copied, whether they logged it). */
+/** onQso: a QSO with you started, changed or ended. The same object is updated as it goes (what they copied, whether they logged it). */
 /** onDecode: a character the decoder made of what's in your passband. */
 export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) => void, onDecode: (c: string) => void) {
   const ctx = audio()
