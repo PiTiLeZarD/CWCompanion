@@ -72,6 +72,9 @@ export type QsoLog = LogFields & { utc: string; date?: string; band: string; fre
 
 /** onQso: a QSO with you started or ended. The same object is updated as it goes (what they copied, whether they logged it). */
 /** onDecode: a character the decoder made of what's in your passband. */
+/** Ragchew vs quick bias per band: >1 chattier, <1 more DX-style. */
+const CHAT: Record<string, number> = { '160m': 0.7, '80m': 1.25, '40m': 1.25, '20m': 0.8, '15m': 0.8, '10m': 0.8, '12m': 0.9 }
+
 export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) => void, onDecode: (c: string) => void) {
   const ctx = audio()
   const fMHz = (plan.lo + plan.hi) / 2e6
@@ -370,11 +373,14 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     return o.qrs || spacing
   }
 
-  /** How much they want to say: DX and weak signals keep it short. Roughly 40% quick, 40% standard, 20% ragchew overall. */
+  /** How much they want to say: DX and weak signals keep it short. Roughly 40% quick, 40% standard, 20% ragchew overall.
+   *  The band nudges it: 80/40 m chattier, 20/15/10 m and 160 m more DX-style. Mild on purpose, every band gets every style. */
   function pickStyle(s: Station): 'quick' | 'standard' | 'ragchew' {
     const dx = distanceKm(s.loc, world.me) > 8000 || s.youSnr < 6
+    const w = CHAT[plan.name] ?? 1
+    const quick = (dx ? 0.6 : 0.3) / w
     const r = Math.random()
-    return r < (dx ? 0.6 : 0.3) ? 'quick' : r < (dx ? 0.7 : 0.55) ? 'ragchew' : 'standard'
+    return r < quick ? 'quick' : r < quick + (dx ? 0.1 : 0.25) * w ? 'ragchew' : 'standard'
   }
 
   /** s.you is set: the call they copied. */
