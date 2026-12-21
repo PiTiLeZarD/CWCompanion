@@ -45,17 +45,34 @@ function foF2(p: LatLon, d: Date, s: Solar) {
   return (0.35 + 0.4 * dayness(p, d)) * sq * (1 - 0.05 * Math.max(0, s.k - 2))
 }
 
-/** Signal (dBm) received at b from txDbm EIRP at a, on f MHz. Also returns the path MUF. */
+/** D layer: none until the sun is up, full by 20°. It lags the F2 layer, which is what opens the grey line. */
+const dLayer = (p: LatLon, d: Date) => clamp(sunElevation(p, d) / 20, 0, 1)
+
+/** Both ends near the terminator: low-band DX gets a lift along the grey line (F2 tilt, no D layer yet). */
+const greyLine = (p: LatLon, d: Date) => Math.max(0, 1 - Math.abs(sunElevation(p, d)) / 8)
+
+const EARTH_KM = 40030
+
+/** Signal (dBm) received at b from txDbm EIRP at a, on f MHz: the stronger of the short and long path. */
 export function pathDbm(txDbm: number, a: LatLon, b: LatLon, fMHz: number, d: Date, s: Solar) {
   const km = Math.max(distanceKm(a, b), 30)
+  const short = oneWay(txDbm, km, f => along(a, b, f), fMHz, d, s)
+  // along() past the ends keeps going round the same great circle: negative f heads away from b
+  const long = oneWay(txDbm, EARTH_KM - km, f => along(a, b, (-f * (EARTH_KM - km)) / km), fMHz, d, s)
+  const grey = km > 3500 ? 6 * greyLine(a, d) * greyLine(b, d) * (fMHz < 12 ? 1 : 0.3) : 0
+  const best = long.dbm > short.dbm ? { ...long, long: true } : { ...short, long: false }
+  return { ...best, dbm: best.dbm + grey }
+}
+
+function oneWay(txDbm: number, km: number, at: (f: number) => LatLon, fMHz: number, d: Date, s: Solar) {
   const hops = Math.ceil(km / 3500)
   const m = 1 + (2.5 * Math.min(km / hops, 3500)) / 3500 // MUF factor: short hops ~ vertical, long hops ~3.5×foF2
   let muf = Infinity
   let absorb = 0
   for (let i = 0; i < hops; i++) {
-    const p = along(a, b, (i + 0.5) / hops) // the worst control point limits the path
+    const p = at((i + 0.5) / hops) // the worst control point limits the path
     muf = Math.min(muf, foF2(p, d, s) * m)
-    absorb += ((400 + 1.5 * s.sfi) * dayness(p, d)) / fMHz ** 2 // D layer: brutal on 160/80 by day
+    absorb += ((400 + 1.5 * s.sfi) * dLayer(p, d)) / fMHz ** 2 // brutal on 160/80 by day
   }
   const spreading = 20 * Math.log10(km) + 20 * Math.log10(fMHz) + 32.45
   const aboveMuf = fMHz > muf ? 200 * (fMHz / muf - 1) : 0

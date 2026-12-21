@@ -36,7 +36,6 @@ One fixed population, about 3 million ops worldwide, each with their own behavio
 - [ ] Export the QSO log as ADIF.
 - [ ] Optional: stations grumble `PSE QRS` / `PSE SPACING` when they had to piece your over together.
 - [ ] Paddle debounce in the Pico firmware (the old paddle bounced; the magnetic key doesn't).
-- [ ] Grey-line and long-path propagation.
 - [ ] Optional: longer ragchews written by Claude.
 
 ## Drills

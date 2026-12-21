@@ -69,6 +69,17 @@ test('propagation: day/night and MUF behave like the real bands', async () => {
   assert.ok(dbm(14, 15, us, near) < -130, '20 m skips over nearby stations')
 })
 
+test('propagation: grey line opens the long path on the low bands', async () => {
+  const { gridToLatLon } = await import('./geo.ts')
+  const { pathDbm } = await import('./propagation.ts')
+  const vk = gridToLatLon('QF56')!, g = gridToLatLon('IO91')!
+  const solar = { sfi: 140, k: 2, source: 'test' }
+  const at = (h: number) => new Date(Date.UTC(2026, 11, 8, h)) // December: VK sunset ~09 UTC, G sunrise ~08 UTC
+  const grey = pathDbm(50, vk, g, 3.5, at(9), solar)
+  assert.ok(grey.long && grey.dbm > -120, '80 m VK-G goes long path along the grey line')
+  assert.ok(pathDbm(50, vk, g, 3.5, at(3), solar).dbm < -150, '80 m VK-G is dead with the long path in daylight')
+})
+
 test('ops: callsigns and what a station copies from your over', async () => {
   const { isCall, parseOver } = await import('./ops.ts')
   for (const c of ['K1ABC', 'VK2XYZ', '2E0ABC', '9A1A', 'KH6XX', 'W1AW/P']) assert.ok(isCall(c), c)
