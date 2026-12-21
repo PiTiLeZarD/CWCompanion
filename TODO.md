@@ -50,3 +50,9 @@ One fixed population, about 3 million ops worldwide, each with their own behavio
 - Read & type: right after a short skip, letters can count as wrong instead of missed until you type past it.
 - Read & type: changing WPM mid-session restarts the scroll.
 - `src/propagation.ts:3`: toy ionosphere, not VOACAP. Swap in a real model if it ever feels wrong.
+
+## Nice to have
+
+- [ ] Power and solar changes take up to 60 s to reach stations already on the band. Expose the once-a-minute update as `refresh()` and call it when either changes. `src/band.ts:830`
+- [ ] The S-meter falls twice as fast on a 120 Hz screen. Base the drop on elapsed time, not frames. `src/Radio.tsx:108`
+- [ ] `width` and `step` live in both `cfg` and their own state: keep them only in `cfg`. `src/Radio.tsx:38`
