@@ -44,9 +44,11 @@ export default function Radio({ pitch }: { pitch: number }) {
   const [rxText, setRxText] = useState('')
   const [copied, setCopied] = useState(false)
   const [scratch, setScratch] = useState(() => localStorage.getItem('scratch') ?? '')
-  const [log, setLog] = useState<(QsoLog & { check?: Check; truth?: Qso; myPark?: string })[]>(() =>
+  const [log, setLog] = useState<(QsoLog & { check?: Check; truth?: Qso; myPark?: string; myCall: string })[]>(() =>
     // a QSO still open when the page closed can never finish now
-    JSON.parse(localStorage.getItem('qsolog') ?? '[]', (k, v) => (k === 'status' && v === 'open' ? 'abandoned' : v)),
+    JSON.parse(localStorage.getItem('qsolog') ?? '[]', (k, v) => (k === 'status' && v === 'open' ? 'abandoned' : v))
+      // entries from before myCall was saved: keep the call they're judged by today
+      .map((e: object) => ({ myCall: cfg.call, ...e })),
   )
   const blank: LogFields = { call: '', sent: '', rcvd: '', name: '', qth: '', park: '' }
   const [spots, setSpots] = useState<{ call: string; freq: number; park: string }[]>([])
@@ -209,12 +211,12 @@ export default function Radio({ pitch }: { pitch: number }) {
     if (!e.call) return
     const { q, check } = checkQso(e, qsos.current, cfg.call)
     const iso = new Date().toISOString()
-    setLog(l => [{ ...e, utc: iso.slice(11, 16), date: iso.slice(0, 10), band: plan.name, freq: vfo, truth: q, check, myPark: cfg.park || undefined }, ...l])
+    setLog(l => [{ ...e, utc: iso.slice(11, 16), date: iso.slice(0, 10), band: plan.name, freq: vfo, truth: q, check, myPark: cfg.park || undefined, myCall: cfg.call }, ...l])
     setEntry(blank)
   }
   // your entry, and if it was wrong, what it should have been
   // checked live against the QSO it matched, so logging mid-QSO updates once it ends
-  const checkOf = (q: (typeof log)[number]) => (q.truth ? checkQso(q, [q.truth], cfg.call).check : q.check)
+  const checkOf = (q: (typeof log)[number]) => (q.truth ? checkQso(q, [q.truth], q.myCall).check : q.check)
   // POTA: 10 valid QSOs from the park in one UTC day; the same call twice on one band is a dupe
   const activation = (park: string) => {
     const today = new Date().toISOString().slice(0, 10)
