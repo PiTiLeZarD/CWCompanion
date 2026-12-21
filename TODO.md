@@ -33,7 +33,6 @@ One fixed population, about 3 million ops worldwide, each with their own behavio
 ## Radio: smaller items
 
 - [ ] Stations drifting or QSYing mid-session.
-- [ ] QRM: interference doesn't garble the decoder yet.
 - [ ] Export the QSO log as ADIF.
 - [ ] Optional: stations grumble `PSE QRS` / `PSE SPACING` when they had to piece your over together.
 - [ ] Paddle debounce in the Pico firmware (the old paddle bounced; the magnetic key doesn't).

@@ -220,14 +220,26 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     return g ? s.dbm + qsbDb(s, t) + 20 * Math.log10(g) : -Infinity
   }
 
-  /** The decoder copies like a rig's built-in one: only above the noise in your passband, worse near it, garbled by a second signal. */
+  /** Loudest QRM in your passband during [a, b], in dBm: carriers, static crashes and radar (at their peak). */
+  function qrmDbm(a: number, b: number) {
+    const c = passCenter(rx.pitch, rx.width)
+    const floor = noiseHz + 10 * Math.log10(rx.width)
+    const lv = [
+      ...carriers.filter(k => k.from < b && k.to > a).map(k => k.dbm + 20 * Math.log10(filterGain(rx.pitch + k.freq - rx.vfo, c, rx.width))),
+      ...crashes.filter(([t0, t1]) => t0 < b && t1 > a).map(([, , db]) => floor + db),
+    ]
+    if (oth.on && rx.vfo > oth.lo && rx.vfo < oth.hi) lv.push(floor + oth.db)
+    return Math.max(...lv)
+  }
+
+  /** The decoder copies like a rig's built-in one: only above the noise in your passband, worse near it, garbled by a second signal or QRM. */
   function decodeChar(s: Station, c: string, a: number, b: number) {
     if (performance.now() - lastUserKey < 300) return // receiver muted while you send
     const level = passDbm(s, b)
     const snr = level - (noiseHz + 10 * Math.log10(rx.width))
     if (snr < 0) return
     if (c === ' ') return onDecode(' ')
-    const rival = stations.some(o => o !== s && keyedBetween(o, a, b) && passDbm(o, b) > level - 10)
+    const rival = qrmDbm(a, b) > level - 10 || stations.some(o => o !== s && keyedBetween(o, a, b) && passDbm(o, b) > level - 10)
     const p = rival ? 0.2 : Math.min(0.98, 0.3 + snr / 15)
     if (Math.random() < p) onDecode(c)
     else if (Math.random() < 0.5) onDecode(pick([...'ETIANMS'])) // noise reads as short letters
