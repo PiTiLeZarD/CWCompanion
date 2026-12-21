@@ -94,6 +94,7 @@ test('ops: callsigns and what a station copies from your over', async () => {
   assert.ok(parseOver('QRL?').qrl)
   assert.ok(parseOver('AGN').agn && parseOver('?').agn)
   assert.equal(parseOver('K1A?').partial, 'K1A')
+  for (const t of ['QRZ?', 'AGN?', 'QRZ ?', 'PSE AGN?', 'TU 73 QRZ?']) assert.equal(parseOver(t).partial, undefined, t)
   assert.ok(parseOver('TNX FER QSO 73 ~').bye)
   assert.equal(parseOver('UR 5NN').rst, '5NN')
   // a learner's fist: stray undecodable letters and a '?' after a word gap

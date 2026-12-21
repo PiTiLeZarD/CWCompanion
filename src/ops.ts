@@ -204,8 +204,8 @@ export function parseOver(text: string) {
     name: copyName(words),
     // right after RST/UR a person expects a report, so "5 79" still reads as 579
     rst: /\b(?:RST|UR)(?: IS)? ([1-5]) ?([1-9N]) ?([1-9N])\b/.exec(t)?.slice(1).join('') ?? /\b([345][1-9N][9N])\b/.exec(t)?.[1],
-    /** Partial call with '?', e.g. "K1A?" or "?" alone. */
-    partial: /(^|\s)([A-Z0-9/]*)\?$/.exec(t)?.[2],
+    /** Partial call with '?', e.g. "K1A?" or "?" alone. QRZ? and AGN? ask everyone to call again. */
+    partial: /(^|\s)(?!(?:QRZ|AGN)\?)([A-Z0-9/]*)\?$/.exec(t)?.[2],
   }
 }
 
