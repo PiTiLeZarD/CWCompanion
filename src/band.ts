@@ -820,6 +820,13 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     noiseDbmHz: () => noiseHz,
     /** POTA activators on the band, like the spots page. */
     spots: () => [...activators].map(s => ({ call: s.call, freq: s.freq, park: s.park })),
+    /** AUTO TUNE, like an Icom: the strongest signal keyed in the last 2 s within ±500 Hz of the VFO and above the noise. */
+    autoTune() {
+      const t = now()
+      const floor = noiseHz + 10 * Math.log10(rx.width)
+      const heard = stations.filter(s => Math.abs(s.freq - rx.vfo) <= 500 && keyedBetween(s, t - 2, t) && s.dbm + qsbDb(s, t) > floor)
+      return heard.sort((a, b) => b.dbm - a.dbm)[0]?.freq
+    },
     set(p: Partial<Rx>) {
       rx = { ...rx, ...p }
       apply()

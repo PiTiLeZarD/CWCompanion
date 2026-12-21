@@ -371,12 +371,21 @@ export default function Radio({ pitch }: { pitch: number }) {
             </button>
           ))}
         </div>
+        <button
+          title="Zero-beat the strongest signal within ±500 Hz"
+          onClick={() => {
+            const f = band.current?.autoTune()
+            if (f !== undefined) setVfo(f)
+          }}
+        >
+          Auto tune
+        </button>
         <label>
           AF <input type="range" min={0} max={3} step={0.05} value={af} onChange={e => setAf(+e.target.value)} />
         </label>
       </div>
       <p className="hint">
-        Tune with the scroll wheel or ←/→ (Shift = ×10). Click the waterfall to jump to a signal. Your paddle transmits on the VFO frequency;
+        Tune with the scroll wheel or ←/→ (Shift = ×10). Click the waterfall to jump to a signal, then Auto tune to land on it. Your paddle transmits on the VFO frequency;
         end your over with K, KN, SK or ?, or pause {OVER_END_MS / 1000}s.
       </p>
       {cfg.decoder && (
