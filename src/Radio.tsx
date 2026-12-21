@@ -44,7 +44,10 @@ export default function Radio({ pitch }: { pitch: number }) {
   const [rxText, setRxText] = useState('')
   const [copied, setCopied] = useState(false)
   const [scratch, setScratch] = useState(() => localStorage.getItem('scratch') ?? '')
-  const [log, setLog] = useState<(QsoLog & { check?: Check; truth?: Qso; myPark?: string })[]>(() => JSON.parse(localStorage.getItem('qsolog') ?? '[]'))
+  const [log, setLog] = useState<(QsoLog & { check?: Check; truth?: Qso; myPark?: string })[]>(() =>
+    // a QSO still open when the page closed can never finish now
+    JSON.parse(localStorage.getItem('qsolog') ?? '[]', (k, v) => (k === 'status' && v === 'open' ? 'abandoned' : v)),
+  )
   const blank: LogFields = { call: '', sent: '', rcvd: '', name: '', qth: '', park: '' }
   const [spots, setSpots] = useState<{ call: string; freq: number; park: string }[]>([])
   const [entry, setEntry] = useState(blank)
