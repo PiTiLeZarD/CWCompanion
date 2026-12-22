@@ -67,7 +67,7 @@ export function qrnPerMin(plan: BandPlan, me: LatLon, d: Date) {
   return 40 * (1.8e6 / plan.lo) ** 1.5 * (summer ? 2 : 0.5) * (h >= 13 && h < 23 ? 1.5 : 1)
 }
 
-export type Rx = { vfo: number; width: number; pitch: number; af: number }
+export type Rx = { vfo: number; width: number; pitch: number; af: number; hang: number } // hang: seconds the receiver stays muted after you key; 0 is full QSK
 export type World = { me: LatLon; watts: number; solar: Solar }
 export type QsoLog = LogFields & { utc: string; date?: string; band: string; freq: number } // date: UTC, missing on entries from before it was kept
 
@@ -126,6 +126,7 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
   // ---- stations ----
   const stations: Station[] = []
   let lastUserKey = -Infinity
+  let mutedUntil = -Infinity // audio clock
   trace(`band ${plan.name}, ${world.watts} W, noise ${Math.round(noiseHz)} dBm/Hz`)
   const nearby = (s: Station) => Math.abs(s.freq - rx.vfo) < 1000 // only stations you could tune to make the trace
   const who = (s: Station) => `${s.call} (${s.freq - rx.vfo >= 0 ? '+' : ''}${s.freq - rx.vfo} Hz, ${sUnits(s.dbm)}, hears you at ${s.youSnr.toFixed(1)} dB SNR)`
@@ -237,7 +238,7 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
 
   /** The decoder copies like a rig's built-in one: only above the noise in your passband, worse near it, garbled by a second signal or QRM. */
   function decodeChar(s: Station, c: string, a: number, b: number) {
-    if (performance.now() - lastUserKey < 300) return // receiver muted while you send
+    if (a < mutedUntil) return // receiver muted while you send
     const level = passDbm(s, b)
     const snr = level - (noiseHz + 10 * Math.log10(rx.width))
     if (snr < 0) return
@@ -585,17 +586,25 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
       meter.getFloatTimeDomainData(samples)
       return dbmOf(Math.sqrt(samples.reduce((a, x) => a + x * x, 0) / samples.length) || 1e-12)
     },
-    /** You keyed the transmitter: mute the receiver (semi break-in, 200 ms hang). */
+    /** Watts going out: 0 between your key-downs, undefined once you've stopped sending. */
+    txWatts() {
+      const t = now()
+      // at least 0.5 s, so with full QSK the meter doesn't flip back to receive between dits
+      if (t > (userMarks.at(-1)?.[1] ?? -Infinity) + Math.max(rx.hang, 0.5)) return undefined
+      return userMarks.some(([a, b]) => a <= t && b > t) ? world.watts : 0
+    },
+    /** You keyed the transmitter: mute the receiver until rx.hang after the key comes up. */
     txKey(t0: number, t1: number) {
       lastUserKey = performance.now()
       const m = userMarks.find(m => m[0] === t0) // a straight key reports its key-down twice: open-ended, then on release
       if (m) m[1] = t1
       else userMarks.push([t0, t1])
       userMarks.splice(0, userMarks.findIndex(m => m[1] > t0 - 2) >>> 0)
+      mutedUntil = t1 + rx.hang
       const p = mute.gain
       p.cancelScheduledValues(t0)
       p.setTargetAtTime(0, t0, 0.002)
-      p.setTargetAtTime(1, t1 + 0.2, 0.01)
+      p.setTargetAtTime(1, mutedUntil, 0.01)
     },
     userOver,
     stop() {

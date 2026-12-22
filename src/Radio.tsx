@@ -30,6 +30,7 @@ const fmt = (f: number) => {
   return `${Math.floor(khz / 1000)}.${(khz % 1000).toFixed(2).padStart(6, '0')}`
 }
 const meterPos = (dbm: number) => Math.min(1, Math.max(0, (dbm + 127) / 94)) // S0 .. S9+40
+const poPos = (w: number) => Math.log10(w * 10) / Math.log10(5000) // 0.1 .. 500 W, log so QRP still moves the needle
 const clampVfo = (p: BandPlan, f: number) => Math.min(p.hi, Math.max(p.lo, Math.round(f / 10) * 10))
 const load = <T,>(key: string, fallback: T): T => ({ ...fallback, ...JSON.parse(localStorage.getItem(key) ?? '{}') })
 
@@ -106,14 +107,16 @@ const LogTable = memo(function LogTable({ log, setLog }: { log: LogEntry[]; setL
   )
 })
 
-/** `children`: the keyer's settings, shown in its menu under the `keyer` label. */
+/** `children`: the keyer's settings, shown in the CW menu with QSK and the decoder. */
 export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; wpm: number; keyer: string; children: ReactNode }) {
-  const [cfg, setCfg] = useState(() => load('radio', { band: '40m', grid: '', watts: 5, width: 500, step: 10, decoder: false, park: '', call: '' }))
+  const [cfg, setCfg] = useState(() => load('radio', { band: '40m', grid: '', watts: 5, width: 500, step: 10, decoder: false, park: '', call: '', qskMs: 700 }))
   const plan = BANDS.find(b => b.name === cfg.band) ?? BANDS[2]
   const [vfo, setVfo] = useState(() => clampVfo(plan, plan.lo + (plan.hi - plan.lo) * 0.3))
   const [width, setWidth] = useState(cfg.width)
   const [step, setStep] = useState(cfg.step)
   const [af, setAf] = useState(1)
+  const qsk = cfg.qskMs ? `QSK ${cfg.qskMs} ms` : 'Full QSK'
+  const hang = cfg.qskMs / 1000
   const [solar, setSolar] = useState(DEFAULT_SOLAR)
   const [utc, setUtc] = useState(() => new Date())
   const [tx, setTx] = useState('')
@@ -165,7 +168,7 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
     const b = startBand(
       plan,
       world.current,
-      { vfo, width, pitch, af },
+      { vfo, width, pitch, af, hang },
       q => {
         if (!qsos.current.includes(q)) qsos.current.push(q)
         setLog(l => [...l]) // a QSO you already logged may have changed: recheck it
@@ -186,12 +189,21 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
     let raf = 0
     let lastRow = now()
     let shown = -130
-    const loop = () => {
+    let po = 0 // power needle, 0..1
+    let lastFrame = performance.now()
+    const loop = (ms: number) => {
       raf = requestAnimationFrame(loop)
+      const dt = (ms - lastFrame) / 1000
+      lastFrame = ms
       // S-meter ballistics: instant attack, ~25 dB/s decay
-      shown = Math.max(b.level(), shown - 0.4)
-      meterBar.current!.style.width = `${meterPos(shown) * 100}%`
-      meterText.current!.textContent = sUnits(shown)
+      shown = Math.max(b.level(), shown - 25 * dt)
+      // while you send, the same bar reads power out, and sags between key-downs
+      const watts = b.txWatts()
+      const sending = watts !== undefined
+      po = Math.max(watts ? poPos(watts) : 0, po - 1.2 * dt)
+      meterBar.current!.classList.toggle('po', sending)
+      meterBar.current!.style.width = `${(sending ? po : meterPos(shown)) * 100}%`
+      meterText.current!.textContent = sending ? `${world.current.watts} W` : sUnits(shown)
 
       const t = now()
       if (t - lastRow < ROW_SEC) return
@@ -222,8 +234,8 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
   }, [plan.name, me.lat, me.lon])
 
   useEffect(() => {
-    band.current?.set({ vfo, width, pitch, af })
-  }, [vfo, width, pitch, af])
+    band.current?.set({ vfo, width, pitch, af, hang })
+  }, [vfo, width, pitch, af, hang])
 
   // your transmissions: mute the receiver while keyed, and hand each finished over to the band
   useEffect(() => {
@@ -383,8 +395,15 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
           <PickMenu label="CW band" value={plan.name} options={BANDS.map(b => b.name)} onPick={n => switchBand(BANDS.find(b => b.name === n)!)} />
           <PickMenu label="Filter" value={width} options={FILTERS} unit=" Hz" onPick={setWidth} />
           <PickMenu label="Power" value={cfg.watts} options={POWERS} unit=" W" onPick={watts => setCfg({ ...cfg, watts })} />
-          <Menu label={keyer} value={`${wpm} WPM · ${pitch} Hz`}>
-            <div className="settings">{children}</div>
+          <Menu label={`${keyer} · ${qsk}`} value={`${wpm} WPM · ${pitch} Hz`}>
+            <div className="settings">
+              {children}
+              <label>
+                {qsk}
+                {/* 1 s at most: the quickest reply comes 1.9 s after you stop */}
+                <input type="range" min={0} max={1000} step={50} value={cfg.qskMs} aria-label="QSK delay, ms" onChange={e => setCfg({ ...cfg, qskMs: +e.target.value })} />
+              </label>
+            </div>
             <button className={cfg.decoder ? 'active' : ''} onClick={() => setCfg({ ...cfg, decoder: !cfg.decoder })}>
               RX decoder {cfg.decoder ? 'on' : 'off'}
             </button>
@@ -413,6 +432,7 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
               adapter? Use the [ and ] keys. Keep this page in focus, or your keying won't reach it.
             </p>
             <p>You transmit on the VFO frequency. End your over with K, KN, SK or ?, or pause {OVER_END_MS / 1000}s.</p>
+            <p>The QSK delay is how long the receiver stays quiet after you stop keying. If the band pops in between your words, raise it. At 0 (full QSK) you hear the band between your dits and dahs.</p>
             <h2>The band</h2>
             <p>
               Every station is simulated, and nothing you send goes on the air. What you hear, and who hears you, depends on your grid square, your power, the time of day and
@@ -451,7 +471,7 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
             </span>
             <span className="unit">MHz</span>
           </div>
-          <div className="smeter" aria-label="S-meter">
+          <div className="smeter" aria-label="S-meter, power while you send">
             <div className="scale">
               {(
                 [['1', -121], ['3', -109], ['5', -97], ['7', -85], ['9', -73], ['+20', -53], ['+40', -33]] as const
@@ -463,6 +483,14 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
             </div>
             <div className="meter-track">
               <div className="bar" ref={meterBar} />
+            </div>
+            <div className="scale">
+              <span>Po</span>
+              {[1, 5, 20, 100, 500].map(w => (
+                <span key={w} style={{ left: `${poPos(w) * 100}%` }}>
+                  {w}
+                </span>
+              ))}
             </div>
             <span className="reading" ref={meterText} />
           </div>

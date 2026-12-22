@@ -58,11 +58,14 @@ textarea { width: 100%; box-sizing: border-box; padding: 0.5rem; margin-bottom: 
 .display .unit { opacity: 0.7; }
 .smeter { flex: 1; min-width: 220px; display: grid; grid-template-columns: 1fr auto; gap: 2px 1.6rem; font-family: var(--mono); font-size: 0.75rem; }
 .smeter .scale { position: relative; height: 1.1em; opacity: 0.7; }
+.smeter .scale { grid-column: 1; }
 .smeter .scale span { position: absolute; transform: translateX(-50%); }
+.smeter .scale span:not([style]) { transform: none; }
 .meter-track { grid-column: 1; height: 10px; background: #26313d; border-radius: 3px; overflow: hidden; container-type: inline-size; }
 /* red above S9: S9 sits at 54/94 of the scale */
 .smeter .bar { height: 100%; width: 0; background: linear-gradient(90deg, #4cc38a 0 57.4%, #e5484d 57.4%) 0 0 / 100cqw 100%; }
-.smeter .reading { grid-column: 2; grid-row: 1 / span 2; align-self: center; font-size: 1.1rem; min-width: 4.5rem; }
+.smeter .bar.po { background: #ffb547; }
+.smeter .reading { grid-column: 2; grid-row: 1 / span 3; align-self: center; font-size: 1.1rem; min-width: 4.5rem; }
 .waterfall { position: relative; margin-top: 0.75rem; cursor: crosshair; line-height: 0; }
 .waterfall canvas { width: 100%; height: 160px; image-rendering: pixelated; }
 /* one grid line per 10 dB: the trace is 45 dB high, like the waterfall's colours */
