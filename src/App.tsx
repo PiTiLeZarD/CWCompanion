@@ -12,6 +12,7 @@ type Mode = 'key' | 'scroll' | 'copy' | 'radio'
 
 const DEFAULTS: Settings = { wpm: 20, effWpm: 10, freq: 600, keyer: 'iambicB' }
 const WORDS_PER_DRILL = 10
+const KEYERS: Record<KeyerMode, string> = { iambicB: 'Iambic B', iambicA: 'Iambic A', straight: 'Straight key' }
 
 export default function App() {
   const [s, setS] = useState<Settings>(() => {
@@ -46,6 +47,24 @@ export default function App() {
     </label>
   )
 
+  const settings = (
+    <>
+      {num('wpm', 'WPM', 5, 60)}
+      {mode !== 'radio' && num('effWpm', 'Farnsworth WPM', 5, 60)}
+      {num('freq', 'Tone Hz', 300, 1200)}
+      <label>
+        Key
+        <select value={s.keyer} onChange={e => setS({ ...s, keyer: e.target.value as KeyerMode })}>
+          {Object.entries(KEYERS).map(([k, name]) => (
+            <option key={k} value={k}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
+    </>
+  )
+
   return (
     <main>
       <header>
@@ -63,22 +82,12 @@ export default function App() {
         </nav>
       </header>
 
-      <section className="settings">
-        {num('wpm', 'WPM', 5, 60)}
-        {mode !== 'radio' && num('effWpm', 'Farnsworth WPM', 5, 60)}
-        {num('freq', 'Tone Hz', 300, 1200)}
-        <label>
-          Key
-          <select value={s.keyer} onChange={e => setS({ ...s, keyer: e.target.value as KeyerMode })}>
-            <option value="iambicB">Iambic B</option>
-            <option value="iambicA">Iambic A</option>
-            <option value="straight">Straight key</option>
-          </select>
-        </label>
-      </section>
+      {mode !== 'radio' && <section className="settings">{settings}</section>}
 
       {mode === 'radio' ? (
-        <Radio pitch={s.freq} />
+        <Radio pitch={s.freq} wpm={s.wpm} keyer={KEYERS[s.keyer]}>
+          {settings}
+        </Radio>
       ) : mode === 'key' ? (
         <section>
           <p className="hint">Send with your paddle (Left Ctrl or [ = dit, Right Ctrl or ] = dah). Decoded text:</p>

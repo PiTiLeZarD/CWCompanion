@@ -36,10 +36,24 @@ textarea { width: 100%; box-sizing: border-box; padding: 0.5rem; margin-bottom: 
 
 /* Radio */
 .radio { user-select: none; }
-.face { display: flex; gap: 1.5rem; align-items: center; flex-wrap: wrap; padding: 1rem; border-radius: 10px; background: #111820; color: #e8f0f8; }
+.screen { color-scheme: dark; padding: 0.75rem; border-radius: 10px; background: #0b0f14; color: #e8f0f8; }
+.softkeys { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.softkey { flex: 1 0 auto; display: flex; flex-direction: column; align-items: center; padding: 0.25rem 0.8rem; color: #e8f0f8; line-height: 1.3; white-space: nowrap; background: linear-gradient(#3a4654, #1c242d); border-color: #55606c; }
+.softkey:hover { background: linear-gradient(#465464, #26303b); }
+.softkey:has(+ .menu:popover-open) { background: var(--accent); border-color: var(--accent); }
+.softkey small { font-size: 0.7rem; opacity: 0.75; }
+/* opens under its soft key: a popover is anchored to the button that opens it */
+.menu { position-area: bottom span-right; position-try-fallbacks: flip-inline; inset: auto; margin: 0.3rem 0 0; width: max-content; max-width: min(22rem, 100vw - 2rem); box-sizing: border-box; padding: 0.5rem; border: 1px solid #55606c; border-radius: 8px; background: #1c242d; color: #e8f0f8; color-scheme: dark; box-shadow: 0 8px 24px #000a; }
+.menu:popover-open { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.menu > button { flex: 1 0 5rem; color: inherit; }
+.menu > input { flex: 1; }
+.menu p { margin: 0; font-size: 0.85rem; }
+.menu .settings { padding: 0; margin: 0; border: none; }
+.face { display: flex; gap: 1.5rem; align-items: center; flex-wrap: wrap; padding: 1rem 0.25rem 0; }
 .display { display: flex; align-items: baseline; gap: 0.6rem; font-family: var(--mono); }
-.display .band { font-size: 0.8rem; opacity: 0.7; }
 .display .freq { font-size: 2.6rem; color: #ffb547; letter-spacing: 0.05em; font-variant-numeric: tabular-nums; }
+.freq button { position: relative; padding: 0; border: none; border-radius: 0; background: none; color: inherit; letter-spacing: inherit; }
+.freq button.active::before { content: '▼'; position: absolute; top: -0.4rem; left: 0; right: 0.05em; font-size: 0.8rem; line-height: 1; letter-spacing: 0; text-align: center; color: #e8f0f8; }
 .display .unit { opacity: 0.7; }
 .smeter { flex: 1; min-width: 220px; display: grid; grid-template-columns: 1fr auto; gap: 2px 1.6rem; font-family: var(--mono); font-size: 0.75rem; }
 .smeter .scale { position: relative; height: 1.1em; opacity: 0.7; }
@@ -49,20 +63,23 @@ textarea { width: 100%; box-sizing: border-box; padding: 0.5rem; margin-bottom: 
 .smeter .bar { height: 100%; width: 0; background: linear-gradient(90deg, #4cc38a 0 57.4%, #e5484d 57.4%) 0 0 / 100cqw 100%; }
 .smeter .reading { grid-column: 2; grid-row: 1 / span 2; align-self: center; font-size: 1.1rem; min-width: 4.5rem; }
 .waterfall { position: relative; margin-top: 0.75rem; cursor: crosshair; line-height: 0; }
-.waterfall canvas { width: 100%; height: 160px; border-radius: 6px; image-rendering: pixelated; }
+.waterfall canvas { width: 100%; height: 160px; image-rendering: pixelated; }
+/* one grid line per 10 dB: the trace is 45 dB high, like the waterfall's colours */
+.waterfall .scope { height: 80px; image-rendering: auto; background: repeating-linear-gradient(0deg, #ffffff1c 0 1px, #000 1px 22.2%); }
 .waterfall .pass { position: absolute; top: 0; bottom: 0; background: #ffffff22; border-inline: 1px solid #ffffff55; pointer-events: none; }
 .waterfall .vfo { position: absolute; top: 0; bottom: 0; width: 1px; background: #ffb547; pointer-events: none; }
 .ticks { position: relative; height: 1.2em; font-family: var(--mono); font-size: 0.7rem; opacity: 0.7; }
 .ticks span { position: absolute; transform: translateX(-50%); }
 .ticks span:first-child { transform: none; }
+.ticks span[style*="left: 100%"] { transform: translateX(-100%); } /* a tick right on the band edge would spill out of the screen */
 .station-cfg { display: flex; gap: 1rem; align-items: end; flex-wrap: wrap; margin-bottom: 0.75rem; }
 .station-cfg label { display: flex; flex-direction: column; font-size: 0.8rem; }
 .station-cfg input { text-transform: uppercase; }
 .station-cfg input.invalid { outline: 2px solid #e5484d88; }
+.station-cfg .softkey { flex: none; }
 .solar { font-size: 0.85rem; opacity: 0.8; }
-.bands { margin-bottom: 0.75rem; }
-.bands button { padding: 0.3rem 0.6rem; font-family: var(--mono); }
-.tx { font-family: var(--mono); font-size: 1.2rem; padding: 0.5rem 0.75rem; border: 1px solid #8886; border-radius: 6px; overflow: hidden; white-space: nowrap; }
+.tx { font-family: var(--mono); font-size: 0.95rem; padding: 0 0.25rem; color: #e8f0f899; overflow: hidden; white-space: nowrap; }
+.ticks + .tx { margin-top: 0.4rem; padding-top: 0.4rem; border-top: 1px solid #26313d; }
 .tx span { color: #ffb547; }
 /* Once the line is full, the oldest text scrolls off the left. Auto margin left-aligns short text; it collapses to 0 on overflow, so flex-end wins. */
 .tx { display: flex; gap: 1ch; }
@@ -70,10 +87,7 @@ textarea { width: 100%; box-sizing: border-box; padding: 0.5rem; margin-bottom: 
 .tx > span > span { margin-right: auto; }
 .log { margin-top: 1rem; border-collapse: collapse; font-family: var(--mono); font-size: 0.85rem; width: 100%; }
 .log th, .log td { text-align: left; padding: 0.2rem 0.5rem; border-bottom: 1px solid #8883; }
-.controls { display: flex; gap: 1.5rem; flex-wrap: wrap; align-items: center; margin-top: 0.75rem; }
-.controls > div { display: flex; gap: 0.3rem; align-items: center; }
 .prosign { text-decoration: overline; }
-.scratch { font-size: 1.1rem; margin-top: 0.5rem; }
 .logform { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: end; margin-top: 1rem; }
 .logform label { display: flex; flex-direction: column; font-size: 0.8rem; }
 .logform input { font-family: var(--mono); text-transform: uppercase; }
@@ -81,12 +95,11 @@ textarea { width: 100%; box-sizing: border-box; padding: 0.5rem; margin-bottom: 
 .log .fix { color: #4cc38a; }
 .log .bad-note { color: #e5484d; }
 .log .del { padding: 0 0.4rem; line-height: 1.2; }
-.rx { margin-bottom: 0.5rem; }
 .rx span { color: #7cc4ff; }
 .prosign + .prosign { margin-left: 0.2em; } /* back-to-back prosigns keep separate bars */
 .log .date td { padding-top: 0.6rem; opacity: 0.6; font-size: 0.8rem; }
-.spots { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; font-size: 0.85rem; margin: 0.5rem 0; }
-.spots button { font-family: var(--mono); font-size: 0.8rem; }
+.spots { flex: 1 0 100%; display: flex; flex-direction: column; gap: 0.4rem; max-height: 40vh; overflow-y: auto; font-size: 0.85rem; }
+.spots button { flex: none; color: inherit; font-family: var(--mono); font-size: 0.8rem; }
 .log tr:not(.more):not(.date) td { border-bottom: none; padding-top: 0.4rem; }
 .log .call { font-weight: 600; }
 .log .more td { font-size: 0.8rem; padding-top: 0; opacity: 0.85; }

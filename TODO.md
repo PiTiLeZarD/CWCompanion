@@ -54,5 +54,5 @@ One fixed population, about 3 million ops worldwide, each with their own behavio
 ## Nice to have
 
 - [ ] Power and solar changes take up to 60 s to reach stations already on the band. Expose the once-a-minute update as `refresh()` and call it when either changes. `src/band.ts:830`
-- [ ] The S-meter falls twice as fast on a 120 Hz screen. Base the drop on elapsed time, not frames. `src/Radio.tsx:108`
-- [ ] `width` and `step` live in both `cfg` and their own state: keep them only in `cfg`. `src/Radio.tsx:38`
+- [ ] The S-meter falls twice as fast on a 120 Hz screen. Base the drop on elapsed time, not frames. `src/Radio.tsx:192`
+- [ ] `width` and `step` live in both `cfg` and their own state: keep them only in `cfg`. `src/Radio.tsx:114`
