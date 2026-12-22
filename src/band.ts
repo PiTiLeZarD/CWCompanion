@@ -9,7 +9,7 @@ import { trace } from './trace.ts'
 const RF_GAIN_DB = 30 // puts a quiet band's noise floor ~10 dB under the AGC threshold
 const CW_BW_DB = 27 // 10·log10(500 Hz): what the other ops listen through
 const HEARING_HZ = 300 // how far off their frequency an op still hears you
-export const HANDOVER_MS = 1500 // after K, KN, BK, SK, AR or '?', this much silence hands the over to them
+export const HANDOVER_MS = 1500 // after K, KN, BK, SK, AR, '?' or dit dit, this much silence hands the over to them
 export const OVER_END_MS = 5000 // without one, they wait this long in case you're still going
 
 // Receiver levels are in "dBm scale": an rms of 1 is -30 dBm. S9 = -73 dBm, 6 dB per S-unit.

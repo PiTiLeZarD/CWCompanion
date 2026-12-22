@@ -110,6 +110,13 @@ test('ops: callsigns and what a station copies from your over', async () => {
   assert.equal(parseOver('UR 5 NAME BOB').rst, undefined)
 })
 
+test('ops: dit dit ends the over and the QSO', async () => {
+  const { handsOver, parseOver } = await import('./ops.ts')
+  for (const t of ['TU 73 EE', '73 E E ', 'EE', 'E E', '~ E E', 'E E K']) assert.ok(handsOver(t) && parseOver(t).bye, t)
+  for (const t of ['NAME LEE', 'E E E E', 'EEE', 'UR 579 E', 'QTH']) assert.ok(!handsOver(t) && !parseOver(t).bye, t)
+  for (const t of ['W1ABC DE VK4ALE K', 'HW?', 'BK ', 'UR 579 (']) assert.ok(handsOver(t) && !parseOver(t).bye, t)
+})
+
 test('ops: a call one letter off is still yours', async () => {
   const { nearCall } = await import('./ops.ts')
   for (const c of ['AE5II', 'AE5IL', 'AE5I', 'AE55II', 'XE5II', 'AE5IIX']) assert.ok(nearCall(c, 'AE5II'), c)

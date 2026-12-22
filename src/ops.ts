@@ -185,6 +185,12 @@ function copyName(words: string[]) {
   return cands.sort((a, b) => n(b) - n(a) || b.length - a.length)[0]
 }
 
+// the "dit dit" that ends a QSO, on its own or before a K. Not a longer run of E's: that's an error signal.
+const DIT_DIT = /(?<!\bE )\bE ?E(?: K)?$/
+
+/** Does this end the way an op hands over (K, KN, BK, SK, AR, '?' or dit dit)? */
+export const handsOver = (over: string) => /(^|\s)(K|BK|KN)$|[(~#+?]$/.test(over.trim()) || DIT_DIT.test(over.trim())
+
 /** What a station copies from your over. */
 export function parseOver(text: string) {
   // forgive a learner's fist: drop undecodable letters, and a '?' sent after a word gap still belongs to the word
@@ -200,7 +206,7 @@ export function parseOver(text: string) {
     qrl: words.some(w => w.startsWith('QRL')),
     agn: /^(AGN|PSE AGN|\?+)\??$/.test(t) || words.includes('AGN'),
     qrs: words.includes('QRS'),
-    bye: words.some(w => w === '73' || w === '~' || w === 'SK' || w === 'GB') || t.endsWith('TU'),
+    bye: words.some(w => w === '73' || w === '~' || w === 'SK' || w === 'GB') || t.endsWith('TU') || DIT_DIT.test(t),
     name: copyName(words),
     // right after RST/UR a person expects a report, so "5 79" still reads as 579
     rst: /\b(?:RST|UR)(?: IS)? ([1-5]) ?([1-9N]) ?([1-9N])\b/.exec(t)?.slice(1).join('') ?? /\b([345][1-9N][9N])\b/.exec(t)?.[1],

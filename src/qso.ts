@@ -24,7 +24,14 @@ type Deps = {
 }
 
 /** What stations say and when: CQs, QSOs with you and each other, POTA. No audio or clock in here, so it runs in tests. */
-export function qsoScripts({ plan, world, stations, addStation, remove, sleep, run, send, say, waitUser, myCall, onQso }: Deps) {
+export function qsoScripts({ plan, world, stations, addStation, remove, sleep, run, send, say, waitUser: nextOver, myCall, onQso }: Deps) {
+  /** Your next over. Whoever hears you ask for QRS slows down, whatever they were doing. */
+  async function waitUser(s: Station, ms: number) {
+    const o = await nextOver(s, ms)
+    if (o) slowDown(s, o)
+    return o
+  }
+
   /** Who's calling them: "THEM DE YOU K", "DE YOU", or just "YOU YOU". */
   const callerIn = (s: Station, o: Over) => o.de ?? o.calls.find(c => !nearCall(c, s.call))
 
@@ -106,14 +113,16 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
     for (const [s, text] of overs.slice(from)) await say(s, text)
   }
 
-  /** QRS slows them by 6 wpm; "more spacing" stretches the gaps between letters and words. True if you asked for either. */
+  /** QRS slows them by 6 wpm; "more spacing" stretches the gaps between letters and words. */
   function slowDown(s: Station, o: Over) {
     const spacing = /\bSPAC/.test(o.text)
     if (o.qrs) s.wpm = Math.max(10, s.wpm - 6)
     if (spacing) s.eff = Math.max(5, Math.min(s.eff, s.wpm) - 5)
     if (o.qrs || spacing) trace(`${s.call} slows to ${s.wpm} wpm${s.eff < s.wpm ? `, spaced to ${s.eff}` : ''}`)
-    return o.qrs || spacing
   }
+
+  /** "PSE AGN", or "QRS PSE" with no report, name or 73 in it: they send the same over again. */
+  const wantsRepeat = (o: Over) => o.agn || ((o.qrs || /\bSPAC/.test(o.text)) && !o.rst && !o.name && !o.bye)
 
   /** How much they want to say: DX and weak signals keep it short. Roughly 40% quick, 40% standard, 20% ragchew overall.
    *  The band nudges it: 80/40 m chattier, 20/15/10 m and 160 m more DX-style. Mild on purpose, every band gets every style. */
@@ -128,7 +137,6 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
   /** s.you is set: the call they copied. */
   async function qsoWithUser(s: Station, first: Over, youCalledThem: boolean) {
     const you = () => s.you!
-    slowDown(s, first)
     let name = first.name
     const rcvd = rst(s, s.youDbm, s.youSnr)
     // name and QTH only count once they've actually sent them
@@ -169,9 +177,7 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
           await say(s, pick(['AGN?', 'PSE AGN', '?']))
           continue
         }
-        const slower = slowDown(s, o)
-        // "PSE AGN", or "QRS PSE" with nothing else in it: the same over again (slower if asked)
-        if (o.agn || (slower && !o.rst && !o.name && !o.bye && !o.calls.length)) {
+        if (wantsRepeat(o)) {
           await say(s, last)
           continue
         }
@@ -276,7 +282,7 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
         const had = s.you
         const o = await waitUser(s, 15_000)
         if (!o) return false
-        if (o.agn || s.you !== had) {
+        if (wantsRepeat(o) || s.you !== had) {
           if (s.you !== had) report = msg.potaReport(s.you!, q.rcvd) // you corrected your call: they confirm it
           await say(s, report)
           continue
@@ -333,7 +339,7 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
       update(q, { status: 'logged', you: myCall() })
       trace(`${s.call} logged you as ${myCall()}`)
       const o = await waitUser(s, 10_000) // done, unless you ask again
-      if (o?.agn) await say(s, reply)
+      if (o && wantsRepeat(o)) await say(s, reply)
     })
   }
 

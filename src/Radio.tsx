@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { now } from './audio.ts'
 import { HANDOVER_MS, OVER_END_MS, passCenter, sUnits, startBand, type Band, type QsoLog, type World } from './band.ts'
-import { checkQso, type Check, type LogFields, type Qso } from './ops.ts'
+import { checkQso, handsOver, type Check, type LogFields, type Qso } from './ops.ts'
 import { gridToLatLon, latLonToGrid } from './geo.ts'
 import { keyerBus } from './keyer.ts'
 import { Menu, PickMenu } from './Menu.tsx'
@@ -246,7 +246,7 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
       timer = setTimeout(() => {
         if (over.trim()) band.current?.userOver(over)
         over = ''
-      }, /(^|\s)(K|BK|KN)\s*$|[(~#+?]\s*$/.test(over) ? HANDOVER_MS : OVER_END_MS)
+      }, handsOver(over) ? HANDOVER_MS : OVER_END_MS)
     }
     const onTx = (e: Event) => {
       const [t0, t1] = (e as CustomEvent<[number, number]>).detail

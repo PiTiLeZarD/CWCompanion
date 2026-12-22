@@ -74,6 +74,17 @@ test('qso: retries, they repeat the same over on AGN and ask again when they cop
   assert.equal(log[0].status, 'logged')
 })
 
+test('qso: VK4ALE QRS PSE slows them down while they call you, and mid-QSO', async t => {
+  const { s, sent, log, responder } = setup(t, ['VK4ALE QRS PSE', REPORT, 'W1ABC DE VK4ALE QRS PSE K', 'E E'])
+  s.you = 'VK4ALE'
+  s.wpm = 26
+  await responder(s)
+  assert.match(sent[1], /DE W1ABC/) // their call again, slower
+  assert.equal(sent[3], sent[2]) // the same over again
+  assert.equal(s.wpm, 14) // twice, 6 wpm each
+  assert.equal(log[0].status, 'logged')
+})
+
 test('qso: timeout, they answer your CQ, prompt you once, then give up', async t => {
   const { s, sent, log, statuses, responder } = setup(t, [REPORT, null, null])
   s.you = 'VK4ALE'
