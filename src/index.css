@@ -43,11 +43,12 @@ textarea { width: 100%; box-sizing: border-box; padding: 0.5rem; margin-bottom: 
 .softkey:has(+ .menu:popover-open) { background: var(--accent); border-color: var(--accent); }
 .softkey small { font-size: 0.7rem; opacity: 0.75; }
 /* opens under its soft key: a popover is anchored to the button that opens it */
-.menu { position-area: bottom span-right; position-try-fallbacks: flip-inline; inset: auto; margin: 0.3rem 0 0; width: max-content; max-width: min(22rem, 100vw - 2rem); box-sizing: border-box; padding: 0.5rem; border: 1px solid #55606c; border-radius: 8px; background: #1c242d; color: #e8f0f8; color-scheme: dark; box-shadow: 0 8px 24px #000a; }
+.menu { position-area: bottom span-right; position-try-fallbacks: flip-inline; inset: auto; margin: 0.3rem 0 0; width: max-content; max-width: min(22rem, 100vw - 2rem); max-height: calc(100% - 0.6rem); overflow-y: auto; box-sizing: border-box; padding: 0.5rem; border: 1px solid #55606c; border-radius: 8px; background: #1c242d; color: #e8f0f8; color-scheme: dark; box-shadow: 0 8px 24px #000a; }
 .menu:popover-open { display: flex; flex-wrap: wrap; gap: 0.4rem; }
 .menu > button { flex: 1 0 5rem; color: inherit; }
 .menu > input { flex: 1; }
-.menu p { margin: 0; font-size: 0.85rem; }
+.menu p, .menu h2 { flex: 1 0 100%; margin: 0; font-size: 0.85rem; }
+.menu h2 { color: #ffb547; }
 .menu .settings { padding: 0; margin: 0; border: none; }
 .face { display: flex; gap: 1.5rem; align-items: center; flex-wrap: wrap; padding: 1rem 0.25rem 0; }
 .display { display: flex; align-items: baseline; gap: 0.6rem; font-family: var(--mono); }

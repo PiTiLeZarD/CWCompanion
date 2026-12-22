@@ -404,11 +404,26 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
             Tune
           </button>
           <Menu label="Help" value="?">
+            <h2>Tuning</h2>
             <p>Tune with the scroll wheel or ←/→ (Shift = ×10). Click a digit to choose the step ▼.</p>
             <p>Click the waterfall to jump to a signal, then Auto Tune to land on it.</p>
-            <p>Your paddle transmits on the VFO frequency. End your over with K, KN, SK or ?, or pause {OVER_END_MS / 1000}s.</p>
+            <h2>Your key</h2>
+            <p>
+              Plug your paddle or straight key into a VBand-style USB adapter. It works like a keyboard: Left Ctrl is dit, Right Ctrl is dah, and a straight key can use either. No
+              adapter? Use the [ and ] keys. Keep this page in focus, or your keying won't reach it.
+            </p>
+            <p>You transmit on the VFO frequency. End your over with K, KN, SK or ?, or pause {OVER_END_MS / 1000}s.</p>
+            <h2>The band</h2>
+            <p>
+              Every station is simulated, and nothing you send goes on the air. What you hear, and who hears you, depends on your grid square, your power, the time of day and
+              today's solar conditions from NOAA (SFI and K). So set your grid: {FALLBACK_GRID} is used until you do. If a band is quiet, try another one or come back later.
+            </p>
+            <h2>Something odd?</h2>
+            <p>
+              The session log shows what you keyed, how it was read, and why nearby stations did or didn't answer. Copy it to work out what happened, or paste it into a bug
+              report on GitHub. It isn't your QSO log, and it starts fresh when you reload the page.
+            </p>
             <button
-              title="For debugging: what the keyer and the stations did"
               onClick={() =>
                 navigator.clipboard.writeText(traceText()).then(() => {
                   setCopied(true)
