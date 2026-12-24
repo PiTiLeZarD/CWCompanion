@@ -12,6 +12,9 @@ const DAH = ['ControlRight', 'BracketRight']
 export const keyerBus = new EventTarget()
 const tx = (t0: number, t1: number) => keyerBus.dispatchEvent(new CustomEvent('tx', { detail: [t0, t1] }))
 
+// a paddle that closes again this soon after opening is contact bounce, not a second press (bounces seen: up to 16 ms)
+const BOUNCE_MS = 20
+
 const opposite = (el: string) => (el === '.' ? '-' : '.')
 
 /**
@@ -34,7 +37,8 @@ export function startKeyer(get: () => { wpm: number; keyer: KeyerMode }, onCharC
   }
   const sidetone = voice()
   let ditDown = false, dahDown = false, ditMem = false, dahMem = false
-  let busy = false, squeezed = false, last = '', sym = '', nextT = 0
+  let busy = false, squeezed = false, last = '', sym = '', nextT = 0, elT = 0 // elT: when the current element starts
+  const upAt = { '.': -Infinity, '-': -Infinity } // when each paddle last opened (event time, ms)
   let downAt = -1 // when the straight key went down; -1 while it's up (0 is a real time: the audio clock starts there)
   let gaps: number[] = []
   // for the trace: silence before this letter (in units), its first key-down, and paddle presses/releases since the last letter
@@ -114,6 +118,7 @@ export function startKeyer(get: () => { wpm: number; keyer: KeyerMode }, onCharC
     settle(t)
     busy = true
     last = el
+    elT = t
     if (!sym) letterAt(t)
     sym += el
     lastEnd = t + len * u
@@ -158,14 +163,19 @@ export function startKeyer(get: () => { wpm: number; keyer: KeyerMode }, onCharC
       return
     }
 
+    const paddle = isDit ? '.' : '-'
+    const pressed = down && e.timeStamp - upAt[paddle] >= BOUNCE_MS
+    if (!down) upAt[paddle] = e.timeStamp
     if (isDit) {
       ditDown = down
-      if (down) ditMem = true
+      if (pressed) ditMem = true
     } else {
       dahDown = down
-      if (down) dahMem = true
+      if (pressed) dahMem = true
     }
     if (ditDown && dahDown) squeezed = true
+    // next() runs ~15 ms early: a squeeze let go before the element really starts isn't a squeeze during it
+    else if (now() < elT) squeezed = false
     // the browser's own Ctrl state disagrees with ours: a press or release never reached the keyer
     if (e.code.startsWith('Control') && e.ctrlKey !== (ditDown || dahDown))
       trace(`missed a paddle event: browser says Ctrl is ${e.ctrlKey ? 'down' : 'up'}, keyer has dit ${ditDown ? 'down' : 'up'}, dah ${dahDown ? 'down' : 'up'}`)

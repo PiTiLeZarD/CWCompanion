@@ -209,12 +209,15 @@ test('keyer: iambic A vs B on a squeezed C', async () => {
   assert.equal(nextElement('.', true, false, false, false), '.') // single paddle repeats
 })
 
+// audio.ts keeps the first AudioContext it makes, so the keyer tests share this one
+const param = { setTargetAtTime() {}, cancelScheduledValues() {}, setValueAtTime() {} }
+const node = { gain: param, start() {}, connect: (n: unknown) => n }
+const ctx = { currentTime: 0, createOscillator: () => node, createGain: () => node }
+const win = new EventTarget()
+const fakeBrowser = () => Object.assign(globalThis, { window: win, AudioContext: function () { return ctx } })
+
 test('keyer: losing focus ends an open straight-key press', async () => {
-  const param = { setTargetAtTime() {}, cancelScheduledValues() {}, setValueAtTime() {} }
-  const node = { gain: param, start() {}, connect: (n: unknown) => n }
-  const ctx = { currentTime: 0, createOscillator: () => node, createGain: () => node }
-  const win = new EventTarget()
-  Object.assign(globalThis, { window: win, AudioContext: function () { return ctx } })
+  fakeBrowser()
   const { startKeyer, keyerBus } = await import('./keyer.ts')
   const sent: number[][] = []
   keyerBus.addEventListener('tx', e => sent.push((e as CustomEvent).detail))
@@ -227,6 +230,36 @@ test('keyer: losing focus ends an open straight-key press', async () => {
   key('keyup') // released after coming back: already ended
   stop()
   assert.deepEqual(sent, [[0, 60], [0, 1]])
+})
+
+test('keyer: paddle bounce and early squeeze release add no elements (presses from a real trace)', async t => {
+  fakeBrowser()
+  const { startKeyer } = await import('./keyer.ts')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const send = (paddles: string) => {
+    const events = new Map<number, [string, string][]>()
+    for (const [, p, dir, ms] of paddles.matchAll(/([.-])([↓↑])(\d+)/g))
+      events.set(+ms, [...(events.get(+ms) ?? []), [p, dir]])
+    let out = ''
+    const stop = startKeyer(() => ({ wpm: 20, keyer: 'iambicB' }), c => (out += c))
+    const start = ctx.currentTime
+    for (let ms = 0; ms < 2000; ms++) {
+      ctx.currentTime = start + ms / 1000
+      for (const [p, dir] of events.get(ms) ?? []) {
+        const e = Object.assign(new Event(dir === '↓' ? 'keydown' : 'keyup'), { code: p === '.' ? 'BracketLeft' : 'BracketRight' })
+        win.dispatchEvent(Object.defineProperty(e, 'timeStamp', { value: ms }))
+      }
+      t.mock.timers.tick(1)
+    }
+    stop()
+    return out.trim()
+  }
+  assert.equal(send('.↓0 .↑299 -↓336 -↑341 -↓347 -↑373'), 'V') // was ...--
+  assert.equal(send('-↓0 .↓171 -↑357 .↑368'), 'K') // was C
+  assert.equal(send('-↓0 -↑5 -↓13 -↑100'), 'T') // was M
+  assert.equal(send('-↓0 .↓171 -↑277 .↑299'), 'K') // mode B still finishes the K
+  assert.equal(send('.↓0 .↑37 -↓37 .↓48 -↑48 .↑528'), 'L')
+  assert.equal(send('-↓0 -↑80 -↓120 -↑200'), 'M') // a real second press still counts
 })
 
 test('score: open-ended, for text still scrolling in', () => {
