@@ -153,13 +153,32 @@ test('ops: checking your log against what happened', async () => {
 })
 
 test('ops: call area, city and name fit together', async () => {
-  const { isCall, randomOp } = await import('./ops.ts')
+  const { isCall, PARK, randomOp, REGIONS } = await import('./ops.ts')
+  for (const { pfx, names, places } of REGIONS) {
+    const n = names.split(' ')
+    assert.match(PARK[pfx[0]] ?? '', /^[A-Z]{2}$/, `${pfx}: no POTA prefix`)
+    for (const p of pfx) assert.ok(isCall(`${p}1ABC`), p)
+    assert.equal(new Set(n).size, n.length, `${pfx}: same name twice`)
+    for (const x of n) assert.match(x, /^[A-Z]{2,}$/)
+    assert.equal(new Set(places.map(p => p[0])).size, places.length, `${pfx}: same city twice`)
+    for (const [qth, lat, lon, area, sfx] of places) {
+      assert.match(qth, /^[A-Z]+( [A-Z]+)*$/)
+      assert.ok(Math.abs(lat) < 80 && Math.abs(lon) <= 180, qth)
+      assert.match(area ?? '', /^\d*$/, qth)
+      assert.match(sfx ?? 'A', /^[A-Z]+$/, qth)
+      assert.ok(Math.abs(lat - places[0][1]) < 30 && Math.abs(lon - places[0][2]) < 60, `${qth} is far from ${places[0][0]}`)
+    }
+  }
   for (let i = 0; i < 3000; i++) {
     const o = randomOp(new Date(Date.UTC(2026, 0, 1, i % 24)))
     assert.ok(isCall(o.call), o.call)
     if (o.qth === 'BRISBANE') assert.match(o.call, /^VK4/)
     if (o.qth === 'SAPPORO') assert.match(o.call, /^J[AHRE]8/)
     if (o.qth === 'SEATTLE') assert.match(o.call, /^[KWNA][A-Z]?7/)
+    if (o.qth === 'EDINBURGH') assert.match(o.call, /^[GM]M\d/)
+    if (o.qth === 'PALERMO') assert.match(o.call, /^IT9/)
+    if (o.qth === 'NOVOSIBIRSK') assert.match(o.call, /^[UR]A9O/)
+    if (o.qth === 'MENDOZA') assert.match(o.call, /^LU\dM/)
     if (/^D[LKJF]/.test(o.call)) assert.ok(!['JOHN', 'BOB', 'TARO'].includes(o.name), `${o.call} ${o.name}`)
   }
 })
