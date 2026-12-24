@@ -27,8 +27,12 @@ export function gapUnitSec(wpm: number, effWpm: number) {
 
 export type Mark = [start: number, end: number]
 
-/** Key-down intervals (seconds from 0) for text, and when each character starts and ends. jitter randomly stretches elements and spaces, like a human fist. */
-export function timeline(text: string, wpm: number, effWpm = wpm, jitter = 0) {
+/** How someone keys. dah: length in dits. gap: how much they stretch or squeeze the space between letters. jitter: random unevenness on top. */
+export type Fist = { dah: number; gap: number; jitter: number }
+export const MACHINE: Fist = { dah: 3, gap: 1, jitter: 0 }
+
+/** Key-down intervals (seconds from 0) for text, and when each character starts and ends. */
+export function timeline(text: string, wpm: number, effWpm = wpm, { dah, gap, jitter } = MACHINE) {
   const u = unitSec(wpm)
   const g = gapUnitSec(wpm, effWpm)
   const j = () => 1 + (Math.random() * 2 - 1) * jitter
@@ -43,14 +47,20 @@ export function timeline(text: string, wpm: number, effWpm = wpm, jitter = 0) {
     }
     const start = t
     for (const el of MORSE[ch] ?? '') {
-      const d = (el === '.' ? u : 3 * u) * j()
+      const d = (el === '.' ? u : dah * u) * j()
       marks.push([t, t + d])
       t += d + u * j()
     }
     chars.push([ch, start, t - u])
-    t += 3 * g - u
+    t += 3 * g * gap - u
   }
   return { marks, chars, length: t }
+}
+
+/** Speed of keyed text, from how long the key was down in total. undefined when it's too short to tell. */
+export function keyedWpm(text: string, downSec: number) {
+  const units = [...text].flatMap(c => [...(MORSE[c] ?? '')]).reduce((n, el) => n + (el === '.' ? 1 : 3), 0)
+  return units < 20 || !downSec ? undefined : (1.2 * units) / downSec
 }
 
 // shortcut: fixed built-in word list, add a custom-text box when you want your own material

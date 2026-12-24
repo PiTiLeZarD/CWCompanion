@@ -1,6 +1,7 @@
 import type { Station, World } from './band.ts'
 import { distanceKm } from './geo.ts'
-import { msg, nearCall, pick, rand, randomOp, rst, type Op, type Over, type Qso } from './ops.ts'
+import { remember } from './friends.ts'
+import { answeredName, msg, nearCall, pick, rand, rst, type Op, type Over, type Qso } from './ops.ts'
 import type { BandPlan } from './propagation.ts'
 import { trace } from './trace.ts'
 
@@ -12,6 +13,7 @@ type Deps = {
   plan: BandPlan
   world: World
   stations: Station[]
+  newOp: () => Op // someone else on the band
   addStation: (op: Op, freq: number) => Station
   remove: (s: Station) => void
   sleep: (ms: number) => Promise<void>
@@ -19,12 +21,13 @@ type Deps = {
   send: (s: Station, text: string) => Promise<void> // right away
   say: (s: Station, text: string) => Promise<void> // after a reaction time, and not over you
   waitUser: (s: Station, ms: number) => Promise<Over | null> // your next over, null on timeout
+  yourWpm: () => number | undefined // how fast you key, once you've sent enough to tell
   myCall: () => string // your call while you activate a park, '' otherwise
   onQso: (q: Qso) => void
 }
 
 /** What stations say and when: CQs, QSOs with you and each other, POTA. No audio or clock in here, so it runs in tests. */
-export function qsoScripts({ plan, world, stations, addStation, remove, sleep, run, send, say, waitUser: nextOver, myCall, onQso }: Deps) {
+export function qsoScripts({ plan, world, stations, newOp, addStation, remove, sleep, run, send, say, waitUser: nextOver, yourWpm, myCall, onQso }: Deps) {
   /** Your next over. Whoever hears you ask for QRS slows down, whatever they were doing. */
   async function waitUser(s: Station, ms: number) {
     const o = await nextOver(s, ms)
@@ -37,6 +40,36 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
 
   /** Every change to a QSO goes through here: the log only redraws when it's told. */
   const update = (q: Qso, changes: Partial<Qso>) => onQso(Object.assign(q, changes))
+
+  /** They log you, and will know you next time. */
+  function logged(s: Station, q: Qso, you: string, name?: string) {
+    remember(world.friends, s.op, you, name, Date.now())
+    update(q, { status: 'logged', you })
+    trace(`${s.call} logged you as ${you}`)
+  }
+
+  /** What they call you if they've worked you before, OM if they never got your name. */
+  const known = (s: Station, you: string) => {
+    const f = world.friends.find(f => f.op.call === s.call && f.you === you)
+    return f && { name: f.name, again: f.name ?? 'OM' }
+  }
+
+  /** You asked for something: they send just that. Returns what they sent. */
+  async function answer(s: Station, q: Qso, o: Over) {
+    const text = msg.asked(s, o.asks, q.rcvd, q.park)
+    if (o.asks.includes('name')) update(q, { name: s.name })
+    if (o.asks.includes('qth')) update(q, { qth: s.qth })
+    await say(s, text)
+    return text
+  }
+
+  /** Most ops come down to about your speed: they judge it by ear, so within 15%. Nobody speeds up for you. */
+  function matchSpeed(s: Station) {
+    const wpm = yourWpm()
+    if (!wpm || wpm >= s.wpm || Math.random() > 0.85) return
+    s.wpm = Math.min(s.wpm, Math.max(10, Math.round(wpm * rand(0.85, 1.15))))
+    trace(`${s.call} comes down to about your speed: ${s.wpm} wpm (you: ${wpm.toFixed(1)})`)
+  }
 
   /** A QSO with you, open until the script marks it logged. If it ends any other way (they gave up, you left the band), it's abandoned. */
   async function withQso<T>(s: Station, fields: Pick<Qso, 'sent' | 'rcvd' | 'park'>, script: (q: Qso) => Promise<T>) {
@@ -67,6 +100,7 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
         const you = callerIn(s, o)
         if (you && o.calls.every(c => nearCall(c, s.call) || c === you)) {
           s.you = you
+          matchSpeed(s)
           await qsoWithUser(s, o, true)
           if (Math.random() < 0.25) return // done for now
           await sleep(rand(1000, 3000))
@@ -80,7 +114,7 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
       }
       if (Math.random() < 0.15) {
         // someone else answers
-        const b = addStation(randomOp(new Date()), s.freq + rand(-40, 40))
+        const b = addStation(newOp(), s.freq + rand(-40, 40))
         try {
           await say(b, msg.answer(b, s.call))
           await simQso(s, b)
@@ -100,7 +134,7 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
     const r = () => pick(['599', '579', '589', '559', '569', '449', '339'])
     const overs: [Station, string][] = [
       [a, msg.info(a, b.call, r(), d)],
-      [b, msg.info(b, a.call, r(), d, a.name)],
+      [b, msg.info(b, a.call, r(), d, { tnx: a.name })],
       ...(Math.random() < 0.6
         ? ([
             [a, msg.station(a, b.call, b.name)],
@@ -137,12 +171,14 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
   /** s.you is set: the call they copied. */
   async function qsoWithUser(s: Station, first: Over, youCalledThem: boolean) {
     const you = () => s.you!
-    let name = first.name
+    const friend = known(s, you())
+    let name = first.name ?? friend?.name
     const rcvd = rst(s, s.youDbm, s.youSnr)
     // name and QTH only count once they've actually sent them
     return withQso(s, { sent: first.rst ?? '', rcvd }, async q => {
-      const info = () => msg.info(s, you(), rcvd, new Date(), youCalledThem ? undefined : name)
-      const quick = () => msg.quick(s, you(), rcvd, new Date())
+      const how = { again: friend?.again, weak: s.youSnr < 6 } // barely hearing you, they send their own info an extra time
+      const info = () => msg.info(s, you(), rcvd, new Date(), { ...how, tnx: youCalledThem ? undefined : name })
+      const quick = () => msg.quick(s, you(), rcvd, new Date(), how)
       const station = () => msg.station(s, you(), name)
       const bye = () => msg.bye(s, you(), name)
       const plans = { quick: [quick], standard: [info, bye], ragchew: [info, station, bye] }
@@ -163,6 +199,9 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
       let next = 1
       await say(s, last)
       let silent = 0
+      const lost = new Set(first.lost) // what they've missed so far, until you send it again
+      let asked = false // your next over answers a question of theirs
+      let asksLeft = 2
       while (true) {
         const o = await waitUser(s, 40_000)
         if (!o) {
@@ -177,18 +216,29 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
           await say(s, pick(['AGN?', 'PSE AGN', '?']))
           continue
         }
-        if (wantsRepeat(o)) {
+        if (wantsRepeat(o) && !o.asks.length) {
           await say(s, last)
           continue
         }
-        name ??= o.name
+        name ??= asked ? answeredName(o) : o.name
         update(q, { sent: q.sent || (o.rst ?? '') })
-        match(o)
+        o.lost.forEach(k => lost.add(k))
+        if (o.asks.length && !o.bye) {
+          last = await answer(s, q, o)
+          continue
+        }
+        if (!asked) match(o) // a bare answer to their question says nothing about how chatty you are
+        const missing: string[] = [lost.has('rst') && !q.sent ? ['RST'] : [], lost.has('name') && !name && style !== 'quick' ? ['NAME'] : []].flat()
+        asked = missing.length > 0 && !o.bye && asksLeft-- > 0
+        if (asked) {
+          last = msg.missed(missing.join(' ES '))
+          await say(s, last)
+          continue
+        }
         const plan = plans[style]
         if (o.bye || next >= plan.length) {
           await say(s, sent === bye ? 'E E' : msg.lastBye(s, you(), name))
-          trace(`${s.call} logged the QSO with ${s.you}`)
-          update(q, { status: 'logged', you: s.you })
+          logged(s, q, you(), name)
           return
         }
         sent = plan[next++]
@@ -201,6 +251,7 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
 
   /** Someone answering your CQ. s.you is set: the call they copied from it. */
   async function responder(s: Station) {
+    matchSpeed(s)
     let text = msg.answer(s, s.you!)
     let quiet = 0
     for (let n = 0; n < 5; n++) {
@@ -233,13 +284,14 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
         if (cq) await send(s, msg.potaCq(s))
         cq = false
         // other hunters on frequency call, on top of each other; more show up on a busy band
-        if (Math.random() < 0.6) for (let i = Math.floor(rand(1, 3)); i > 0 && pile.length < 5; i--) pile.push(addStation(randomOp(new Date()), s.freq + rand(-120, 120)))
+        if (Math.random() < 0.6) for (let i = Math.floor(rand(1, 3)); i > 0 && pile.length < 5; i--) pile.push(addStation(newOp(), s.freq + rand(-120, 120)))
         for (const h of pile) run(say(h, msg.potaCall(h)))
         const o = await waitUser(s, rand(3500, 6000))
         const you = o && callerIn(s, o)
         // you get picked out of the pile more often with a strong signal
         if (o && you && (!pile.length || Math.random() < Math.min(0.7, 0.25 + s.youSnr / 40))) {
           s.you = you
+          matchSpeed(s)
           if (await workHunter(s)) worked++
           continue
         }
@@ -276,12 +328,16 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
         if (!full) return false
         s.you = full
       }
-      let report = msg.potaReport(s.you!, q.rcvd)
+      let report = msg.potaReport(s.you!, q.rcvd, known(s, s.you!)?.again)
       await say(s, report)
       for (let n = 0; n < 3; n++) {
         const had = s.you
         const o = await waitUser(s, 15_000)
         if (!o) return false
+        if (o.asks.length && !o.rst) {
+          await answer(s, q, o)
+          continue
+        }
         if (wantsRepeat(o) || s.you !== had) {
           if (s.you !== had) report = msg.potaReport(s.you!, q.rcvd) // you corrected your call: they confirm it
           await say(s, report)
@@ -293,8 +349,7 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
           continue
         }
         await say(s, msg.potaTu(s))
-        update(q, { status: 'logged', you: s.you })
-        trace(`${s.call} logged you as ${s.you}`)
+        logged(s, q, s.you!)
         return true
       }
       return false
@@ -306,6 +361,7 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
 
   /** A hunter calling you: calls until you work them, stands by while you work someone else, gives up after a few tries. */
   async function hunter(s: Station) {
+    matchSpeed(s)
     for (let n = 0, patience = Math.round(rand(3, 7)); n < patience; n++) {
       await sleep(rand(100, 1500)) // everyone jumps in at slightly different times
       await send(s, msg.potaCall(s))
@@ -326,20 +382,22 @@ export function qsoScripts({ plan, world, stations, addStation, remove, sleep, r
     const r = cut(rst(s, s.youDbm, s.youSnr))
     return withQso(s, { sent: first.rst ?? '', rcvd: r }, async q => {
       let ask = first.calls.includes(s.call) ? '' : `DE ${s.call} ${s.call}`
+      let o: Over | null = first
       for (let n = 0; (ask || !q.sent) && n < 3; n++) {
-        await say(s, ask || 'R R')
-        const o = await waitUser(s, 15_000)
+        if (o.asks.length) await answer(s, q, o)
+        else await say(s, ask || (o.lost.includes('rst') ? 'RST AGN?' : 'R R'))
+        o = await waitUser(s, 15_000)
         if (!o) return
         update(q, { sent: o.rst ?? q.sent })
         ask = ''
       }
       if (!q.sent) return trace(`${s.call} never got a report from you`)
-      const reply = msg.potaHunterReply(r)
+      const reply = msg.potaHunterReply(r, known(s, myCall())?.again)
       await say(s, reply)
-      update(q, { status: 'logged', you: myCall() })
-      trace(`${s.call} logged you as ${myCall()}`)
-      const o = await waitUser(s, 10_000) // done, unless you ask again
-      if (o && wantsRepeat(o)) await say(s, reply)
+      logged(s, q, myCall())
+      o = await waitUser(s, 10_000) // done, unless you ask again
+      if (o?.asks.length) await answer(s, q, o)
+      else if (o && wantsRepeat(o)) await say(s, reply)
     })
   }
 

@@ -1,7 +1,8 @@
 import { audio, keyMarks, now } from './audio.ts'
+import { recall, type Friend } from './friends.ts'
 import { localHour, type LatLon } from './geo.ts'
-import { timeline, type Mark } from './morse.ts'
-import { msg, nearCall, parseOver, pick, rand, randomOp, type LogFields, type Op, type Over, type Qso } from './ops.ts'
+import { keyedWpm, timeline, type Mark } from './morse.ts'
+import { copyThrough, msg, nearCall, parseOver, pick, rand, randomOp, slip, type LogFields, type Op, type Over, type Qso } from './ops.ts'
 import { noiseDbmHz, pathDbm, type BandPlan, type Solar } from './propagation.ts'
 import { qsoScripts } from './qso.ts'
 import { trace } from './trace.ts'
@@ -38,6 +39,7 @@ type Link = { dbm: number; hops: number; youDbm: number; youSnr: number }
 
 export type Station = Op &
   Link & {
+    op: Op // as they were before you slowed them down
     freq: number
     fade: number // QSB depth in dB
     p1: number // QSB periods (s) and phase
@@ -67,8 +69,9 @@ export function qrnPerMin(plan: BandPlan, me: LatLon, d: Date) {
   return 40 * (1.8e6 / plan.lo) ** 1.5 * (summer ? 2 : 0.5) * (h >= 13 && h < 23 ? 1.5 : 1)
 }
 
-export type Rx = { vfo: number; width: number; pitch: number; af: number; hang: number } // hang: seconds the receiver stays muted after you key; 0 is full QSK
-export type World = { me: LatLon; watts: number; solar: Solar }
+/** You transmit on vfo and listen on vfo + rit. */
+export type Rx = { vfo: number; rit: number; width: number; pitch: number; af: number; hang: number } // hang: seconds the receiver stays muted after you key; 0 is full QSK
+export type World = { me: LatLon; watts: number; solar: Solar; friends: Friend[] }
 export type QsoLog = LogFields & { utc: string; date?: string; band: string; freq: number } // date: UTC, missing on entries from before it was kept
 
 /** onQso: a QSO with you started, changed or ended. The same object is updated as it goes (what they copied, whether they logged it). */
@@ -127,6 +130,9 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
   const stations: Station[] = []
   let lastUserKey = -Infinity
   let mutedUntil = -Infinity // audio clock
+  let keyDown = 0 // seconds your key has been down this over
+  let yourWpm: number | undefined
+  const listenHz = () => rx.vfo + rx.rit
   trace(`band ${plan.name}, ${world.watts} W, noise ${Math.round(noiseHz)} dBm/Hz`)
   const nearby = (s: Station) => Math.abs(s.freq - rx.vfo) < 1000 // only stations you could tune to make the trace
   const who = (s: Station) => `${s.call} (${s.freq - rx.vfo >= 0 ? '+' : ''}${s.freq - rx.vfo} Hz, ${sUnits(s.dbm)}, hears you at ${s.youSnr.toFixed(1)} dB SNR)`
@@ -138,6 +144,9 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     const theirFloor = noiseDbmHz(plan, op.loc, d, world.solar) + CW_BW_DB
     return { dbm: toMe.dbm, hops: toMe.hops, youDbm: toThem.dbm, youSnr: toThem.dbm - theirFloor }
   }
+
+  /** Someone on the band: usually a stranger, sometimes an op you've worked. */
+  const newOp = (friendChance = 0.002) => recall(world.friends, new Date(), stations.map(s => s.call), friendChance) ?? randomOp(new Date())
 
   function freeFreq() {
     let f = 0
@@ -158,6 +167,7 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     const s: Station = {
       ...op,
       ...l,
+      op,
       freq: Math.round(freq / 10) * 10,
       fade: Math.min(25, rand(3, 8) + 5 * l.hops), // multi-hop DX fades deeper
       p1: rand(4, 15),
@@ -206,7 +216,8 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     })
 
   /** Key a message on the station's frequency (after anything it's already sending). */
-  async function send(s: Station, text: string) {
+  async function send(s: Station, clean: string) {
+    const text = s.fist.jitter ? slip(clean, 0.01) : clean // machines don't slip
     const t = now()
     const t0 = Math.max(t + 0.05, s.busyUntil)
     const { marks, chars, length } = timeline(text, s.wpm, s.eff, s.fist)
@@ -220,7 +231,7 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
 
   /** A station's level after your filter, in dBm (-Infinity outside it). */
   function passDbm(s: Station, t: number) {
-    const g = filterGain(rx.pitch + s.freq - rx.vfo, passCenter(rx.pitch, rx.width), rx.width)
+    const g = filterGain(rx.pitch + s.freq - listenHz(), passCenter(rx.pitch, rx.width), rx.width)
     return g ? s.dbm + qsbDb(s, t) + 20 * Math.log10(g) : -Infinity
   }
 
@@ -229,10 +240,10 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     const c = passCenter(rx.pitch, rx.width)
     const floor = noiseHz + 10 * Math.log10(rx.width)
     const lv = [
-      ...carriers.filter(k => k.from < b && k.to > a).map(k => k.dbm + 20 * Math.log10(filterGain(rx.pitch + k.freq - rx.vfo, c, rx.width))),
+      ...carriers.filter(k => k.from < b && k.to > a).map(k => k.dbm + 20 * Math.log10(filterGain(rx.pitch + k.freq - listenHz(), c, rx.width))),
       ...crashes.filter(([t0, t1]) => t0 < b && t1 > a).map(([, , db]) => floor + db),
     ]
-    if (oth.on && rx.vfo > oth.lo && rx.vfo < oth.hi) lv.push(floor + oth.db)
+    if (oth.on && listenHz() > oth.lo && listenHz() < oth.hi) lv.push(floor + oth.db)
     return Math.max(...lv)
   }
 
@@ -289,19 +300,21 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     })
   }
 
-  /** Can this op copy you right now? Your power, their noise, a bit of luck (QSB). */
-  const hears = (s: Station) => {
-    if (Math.abs(s.freq - rx.vfo) >= HEARING_HZ) return false
-    const snr = s.youSnr + rand(-3, 3)
+  /** How well this op copies you right now, in dB SNR: your power, their noise, the fading and a bit of luck. 0 or less: not at all. */
+  const copySnr = (s: Station) => {
+    if (Math.abs(s.freq - rx.vfo) >= HEARING_HZ) return -Infinity
+    // shortcut: the fade as your over ends, halved because it averages out while you send. Sample it per word if it ever matters.
+    const snr = s.youSnr + (qsbDb(s, now()) + s.fade / 2) / 2 + rand(-2, 2)
     trace(`  ${who(s)} ${snr > 0 ? 'copied' : 'missed'} it (this time ${snr.toFixed(1)} dB)${s.inbox ? ', was listening' : ', not listening'}`)
-    return snr > 0
+    return snr
   }
 
   const weekend = [0, 6].includes(new Date().getUTCDay()) ? 1.4 : 1
 
   // ---- scripts ----
   const { cqer, simQso, responder, activator, hunter } = qsoScripts({
-    plan, world, stations, addStation, remove, sleep, run, send, say, waitUser, onQso,
+    plan, world, stations, newOp, addStation, remove, sleep, run, send, say, waitUser, onQso,
+    yourWpm: () => yourWpm,
     myCall: () => myCall,
   })
 
@@ -309,7 +322,7 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
   async function slot() {
     await sleep(rand(0, 4000))
     while (true) {
-      const op = randomOp(new Date())
+      const op = newOp()
       if (link(op).dbm < noiseHz + CW_BW_DB - 12) {
         await sleep(rand(30_000, 120_000)) // on the air, but not for you
         continue
@@ -318,7 +331,7 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
       try {
         if (Math.random() < 0.4) {
           // already mid-QSO when you tune by
-          const b = addStation(randomOp(new Date()), s.freq + rand(-40, 40))
+          const b = addStation(newOp(), s.freq + rand(-40, 40))
           try {
             await simQso(s, b, Math.floor(rand(0, 4)))
           } finally {
@@ -345,7 +358,7 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
   /** You called CQ POTA: hunters who can hear you pile in. Called again on QRZ? for late arrivals, up to 8 at once. */
   function spawnHunters(n: number) {
     for (let i = 0; i < n && hunters.size < 8; i++) {
-      const op = randomOp(new Date())
+      const op = newOp(0.02) // people you know are quicker to call you
       if (Math.random() > 0.6 || link(op).youSnr + rand(-3, 3) < 3) continue // not hunting, or can't hear you
       const s = addStation(op, rx.vfo + rand(-150, 150))
       hunters.add(s)
@@ -359,7 +372,7 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
 
   function spawnResponders(you: string) {
     for (let i = 0; i < Math.round(plan.slots / 6); i++) {
-      const op = randomOp(new Date())
+      const op = newOp(0.02)
       if (Math.random() > 0.35 || link(op).youSnr + rand(-3, 3) < 3) continue
       const s = addStation(op, rx.vfo + rand(-80, 80))
       trace(`${who(s)} will answer your CQ`)
@@ -369,13 +382,20 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
   }
 
   function userOver(text: string) {
+    yourWpm = keyedWpm(text, keyDown) ?? yourWpm
+    keyDown = 0
     const o = parseOver(text)
     if (!o.text) return
     const flags = Object.entries(o).filter(([k, v]) => k !== 'text' && v !== undefined && v !== false && !(Array.isArray(v) && !v.length))
     trace(`YOUR OVER: "${o.text}"  read as ${flags.map(([k, v]) => `${k}=${v}`).join(' ') || 'nothing'}`)
-    const near = stations.filter(hears)
+    const copies = new Map(stations.map(s => [s, copySnr(s)]))
+    const near = stations.filter(s => copies.get(s)! > 0)
     const listening = near.filter(s => s.inbox)
-    listening.forEach(s => s.inbox!(o))
+    for (const s of listening) {
+      const heard = copyThrough(o, copies.get(s)!)
+      if (heard.lost.length) trace(`  ${s.call} missed your ${heard.lost.join(' and ')}`)
+      s.inbox!(heard)
+    }
     const pota = o.cq && /\bPOTA\b/.test(o.text)
     if (o.cq && o.de) myCall = pota ? o.de : '' // a plain CQ means you've stopped activating
     else if (myCall && o.de) myCall = o.de // activating and you corrected your call
@@ -424,7 +444,7 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
       await sleep(rand(60_000, 240_000))
       const c = { t0: now() + 0.1, rate: rand(80e3, 120e3), dbm: rand(-105, -75) }
       chirp = c
-      const tA = c.t0 + (rx.vfo - rx.pitch - plan.lo) / c.rate // beat note at 0 Hz
+      const tA = c.t0 + (listenHz() - rx.pitch - plan.lo) / c.rate // beat note at 0 Hz
       const tB = tA + 4000 / c.rate // and at 4 kHz, past any filter
       if (tA > c.t0) {
         chirpOsc.frequency.setValueAtTime(0, tA)
@@ -453,7 +473,7 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
       const bw = rand(8e3, 20e3)
       const fc = rand(plan.lo, plan.hi)
       Object.assign(oth, { on: true, lo: fc - bw / 2, hi: fc + bw / 2, db: rand(10, 30), duty: 0.003 * prf })
-      if (rx.vfo > oth.lo && rx.vfo < oth.hi) trace(`QRM: over-the-horizon radar on your frequency`)
+      if (listenHz() > oth.lo && listenHz() < oth.hi) trace(`QRM: over-the-horizon radar on your frequency`)
       apply()
       await sleep(rand(60_000, 300_000))
       oth.on = false
@@ -507,17 +527,17 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     af.gain.setTargetAtTime(rx.af, t, 0.01)
     wander.gain.setTargetAtTime(10 ** ((0.75 * (Math.sin(t / 1.6) + Math.sin(t / 0.7 + 2))) / 20), t, 0.3) // ±1.5 dB
     for (const s of stations) {
-      const tone = rx.pitch + s.freq - rx.vfo // upper-sideband CW: zero beat is at the pitch
+      const tone = rx.pitch + s.freq - listenHz() // upper-sideband CW: zero beat is at the pitch
       s.osc.frequency.setTargetAtTime(Math.abs(tone), t, 0.005)
       s.level.gain.setTargetAtTime(Math.SQRT2 * rmsOf(s.dbm + qsbDb(s, t)) * filterGain(tone, c, rx.width), t, 0.02)
     }
     for (const k of carriers) {
-      const tone = rx.pitch + k.freq - rx.vfo
+      const tone = rx.pitch + k.freq - listenHz()
       k.osc.frequency.setTargetAtTime(Math.abs(tone), t, 0.005)
       const on = k.from <= t + 0.05 && t < k.to
       k.level.gain.setTargetAtTime(on ? Math.SQRT2 * rmsOf(k.dbm) * filterGain(tone, c, rx.width) : 0, Math.max(t, on ? k.from : t), 0.02)
     }
-    const inOth = oth.on && rx.vfo > oth.lo && rx.vfo < oth.hi
+    const inOth = oth.on && listenHz() > oth.lo && listenHz() < oth.hi
     othGain.gain.setTargetAtTime(inOth ? noiseGain.gain.value * 10 ** (oth.db / 20) : 0, t, 0.05)
   }
   apply()
@@ -534,11 +554,11 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     noiseDbmHz: () => noiseHz,
     /** POTA activators on the band, like the spots page. */
     spots: () => [...activators].map(s => ({ call: s.call, freq: s.freq, park: s.park })),
-    /** AUTO TUNE, like an Icom: the strongest signal keyed in the last 2 s within ±500 Hz of the VFO and above the noise. */
+    /** AUTO TUNE, like an Icom: the strongest signal keyed in the last 2 s within ±500 Hz of where you listen and above the noise. */
     autoTune() {
       const t = now()
       const floor = noiseHz + 10 * Math.log10(rx.width)
-      const heard = stations.filter(s => Math.abs(s.freq - rx.vfo) <= 500 && keyedBetween(s, t - 2, t) && s.dbm + qsbDb(s, t) > floor)
+      const heard = stations.filter(s => Math.abs(s.freq - listenHz()) <= 500 && keyedBetween(s, t - 2, t) && s.dbm + qsbDb(s, t) > floor)
       return heard.sort((a, b) => b.dbm - a.dbm)[0]?.freq
     },
     set(p: Partial<Rx>) {
@@ -596,6 +616,7 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     /** You keyed the transmitter: mute the receiver until rx.hang after the key comes up. */
     txKey(t0: number, t1: number) {
       lastUserKey = performance.now()
+      if (t1 - t0 < 30) keyDown += t1 - t0 // not the open-ended report of a straight key
       const m = userMarks.find(m => m[0] === t0) // a straight key reports its key-down twice: open-ended, then on release
       if (m) m[1] = t1
       else userMarks.push([t0, t1])

@@ -40,7 +40,7 @@ textarea { width: 100%; box-sizing: border-box; padding: 0.5rem; margin-bottom: 
 .softkeys { display: flex; flex-wrap: wrap; gap: 0.4rem; }
 .softkey { flex: 1 0 auto; display: flex; flex-direction: column; align-items: center; padding: 0.25rem 0.8rem; color: #e8f0f8; line-height: 1.3; white-space: nowrap; background: linear-gradient(#3a4654, #1c242d); border-color: #55606c; }
 .softkey:hover { background: linear-gradient(#465464, #26303b); }
-.softkey:has(+ .menu:popover-open) { background: var(--accent); border-color: var(--accent); }
+.softkey.on, .softkey:has(+ .menu:popover-open) { background: var(--accent); border-color: var(--accent); }
 .softkey small { font-size: 0.7rem; opacity: 0.75; }
 /* opens under its soft key: a popover is anchored to the button that opens it */
 .menu { position-area: bottom span-right; position-try-fallbacks: flip-inline; inset: auto; margin: 0.3rem 0 0; width: max-content; max-width: min(22rem, 100vw - 2rem); max-height: calc(100% - 0.6rem); overflow-y: auto; box-sizing: border-box; padding: 0.5rem; border: 1px solid #55606c; border-radius: 8px; background: #1c242d; color: #e8f0f8; color-scheme: dark; box-shadow: 0 8px 24px #000a; }

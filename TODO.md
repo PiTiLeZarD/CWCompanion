@@ -14,7 +14,7 @@ One fixed population, about 3 million ops worldwide, each with their own behavio
 - [ ] Not everyone is regular. Archetypes on top of the schedule: the rover on a road trip activating every park along a route (moving a little each day, several parks a day), the home-park regular who activates the same park most weekends, the occasional op who turns up at random, the contester who only appears for contests.
 - [ ] Real parks: use the public POTA park list (reference, name, location, about 80k parks; check its terms of use first). Activators pick parks near home, or along their route; parks on a boundary make 2-fers (`US-1234 US-5678`). Spots show the real park name.
 - [ ] Hunting with real parks: new-park and park-count awards for hunter and activator, and hunters chase parks they still need, which makes rare parks pile up harder.
-- [ ] Memory: ops you've worked, saved in localStorage. They remember you (`GM JONO TNX AGN`), and dupes become real.
+- [ ] Dupes become real. (Ops who logged you already remember you and turn up again: `src/friends.ts`.)
 - [ ] Awards and scores, counted from the log you fill in yourself, with only valid QSOs counting: DXCC, WAS, WAC, all VK call areas, band-slots (the same op or country on every band), POTA hunter/activator totals, best DX per band, scoreboards.
 
 ## Radio: POTA, next

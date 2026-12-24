@@ -1,6 +1,7 @@
 import { memo, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { now } from './audio.ts'
 import { HANDOVER_MS, OVER_END_MS, passCenter, sUnits, startBand, type Band, type QsoLog, type World } from './band.ts'
+import type { Friend } from './friends.ts'
 import { checkQso, handsOver, type Check, type LogFields, type Qso } from './ops.ts'
 import { gridToLatLon, latLonToGrid } from './geo.ts'
 import { keyerBus } from './keyer.ts'
@@ -16,6 +17,7 @@ const ROW_SEC = 0.04 // one waterfall row every 40 ms
 const STEP_AT: Record<number, number> = { 1: 10, 2: 100, 4: 1000 } // tuning step of each digit of 7.012.34, counted from the right
 const FILTERS = [50, 100, 200, 300, 400, 500]
 const POWERS = [1, 5, 10, 20, 50, 100, 500]
+const RIT_MAX = 500 // Hz either side
 const FALLBACK_GRID = 'FN31PR'
 
 // waterfall colours by dB above the noise floor: black, blue, cyan, yellow, red
@@ -31,7 +33,9 @@ const fmt = (f: number) => {
 }
 const meterPos = (dbm: number) => Math.min(1, Math.max(0, (dbm + 127) / 94)) // S0 .. S9+40
 const poPos = (w: number) => Math.log10(w * 10) / Math.log10(5000) // 0.1 .. 500 W, log so QRP still moves the needle
+const clampRit = (hz: number) => Math.min(RIT_MAX, Math.max(-RIT_MAX, hz))
 const clampVfo = (p: BandPlan, f: number) => Math.min(p.hi, Math.max(p.lo, Math.round(f / 10) * 10))
+const signed = (hz: number) => `${hz > 0 ? '+' : ''}${hz} Hz`
 const load = <T,>(key: string, fallback: T): T => ({ ...fallback, ...JSON.parse(localStorage.getItem(key) ?? '{}') })
 
 type LogEntry = QsoLog & { check?: Check; truth?: Qso; myPark?: string; myCall: string }
@@ -112,6 +116,7 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
   const [cfg, setCfg] = useState(() => load('radio', { band: '40m', grid: '', watts: 5, width: 500, step: 10, decoder: false, park: '', call: '', qskMs: 700 }))
   const plan = BANDS.find(b => b.name === cfg.band) ?? BANDS[2]
   const [vfo, setVfo] = useState(() => clampVfo(plan, plan.lo + (plan.hi - plan.lo) * 0.3))
+  const [rit, setRit] = useState<number | null>(null) // null: off
   const [width, setWidth] = useState(cfg.width)
   const [step, setStep] = useState(cfg.step)
   const [af, setAf] = useState(1)
@@ -133,7 +138,8 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
   const [entry, setEntry] = useState(blank)
   const qsos = useRef<Qso[]>([]) // what really happened, kept from you until you log it
   const me = gridToLatLon(cfg.grid) ?? gridToLatLon(FALLBACK_GRID)!
-  const world = useRef<World>({ me, watts: cfg.watts, solar })
+  const [friends] = useState<Friend[]>(() => JSON.parse(localStorage.getItem('friends') ?? '[]')) // ops who logged you; the band adds to it
+  const world = useRef<World>({ me, watts: cfg.watts, solar, friends })
   const band = useRef<Band>(null)
   const tuner = useRef<HTMLDivElement>(null)
   const gridInput = useRef<HTMLInputElement>(null)
@@ -142,11 +148,11 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
   const scope = useRef<HTMLCanvasElement>(null)
   const meterBar = useRef<HTMLDivElement>(null)
   const meterText = useRef<HTMLSpanElement>(null)
-  const live = useRef({ step, plan, decoder: cfg.decoder })
+  const live = useRef({ step, plan, rit, decoder: cfg.decoder })
   const vfoMemory = useRef<Record<string, number>>({})
 
   useEffect(() => {
-    live.current = { step, plan, decoder: cfg.decoder }
+    live.current = { step, plan, rit, decoder: cfg.decoder }
     world.current.watts = cfg.watts
     world.current.solar = solar
     localStorage.setItem('radio', JSON.stringify({ ...cfg, width, step }))
@@ -168,8 +174,9 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
     const b = startBand(
       plan,
       world.current,
-      { vfo, width, pitch, af, hang },
+      { vfo, rit: rit ?? 0, width, pitch, af, hang },
       q => {
+        if (q.status === 'logged') localStorage.setItem('friends', JSON.stringify(friends))
         if (!qsos.current.includes(q)) qsos.current.push(q)
         setLog(l => [...l]) // a QSO you already logged may have changed: recheck it
       },
@@ -234,8 +241,8 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
   }, [plan.name, me.lat, me.lon])
 
   useEffect(() => {
-    band.current?.set({ vfo, width, pitch, af, hang })
-  }, [vfo, width, pitch, af, hang])
+    band.current?.set({ vfo, rit: rit ?? 0, width, pitch, af, hang })
+  }, [vfo, rit, width, pitch, af, hang])
 
   // your transmissions: mute the receiver while keyed, and hand each finished over to the band
   useEffect(() => {
@@ -269,24 +276,28 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
     }
   }, [])
 
-  // tuning: mouse wheel / trackpad over the radio, and ←/→
+  // tuning: mouse wheel / trackpad over the radio, and ←/→. With RIT on they move the RIT, in steps of 10 Hz at most.
   useEffect(() => {
     let acc = 0
-    const tune = (dHz: number) => setVfo(f => clampVfo(live.current.plan, f + dHz))
+    const tune = (clicks: number) => {
+      const { step, plan, rit } = live.current
+      if (rit === null) setVfo(f => clampVfo(plan, f + clicks * step))
+      else setRit(r => clampRit((r ?? 0) + clicks * 10))
+    }
     const onWheel = (e: WheelEvent) => {
       if ((e.target as Element).closest('[popover]')) return
       e.preventDefault()
       acc += e.deltaY
       const n = Math.trunc(acc / 40)
       acc -= n * 40
-      if (n) tune(-n * live.current.step)
+      if (n) tune(-n)
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return
       const dir = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0
       if (!dir) return
       e.preventDefault()
-      tune(dir * live.current.step * (e.shiftKey ? 10 : 1))
+      tune(dir * (e.shiftKey ? 10 : 1))
     }
     const el = tuner.current!
     el.addEventListener('wheel', onWheel, { passive: false })
@@ -297,10 +308,16 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
     }
   }, [])
 
+  /** Go somewhere else: the RIT offset was for whoever you were listening to. */
+  function goTo(f: number) {
+    setVfo(f)
+    setRit(null)
+  }
+
   function switchBand(p: BandPlan) {
     vfoMemory.current[plan.name] = vfo
     setCfg({ ...cfg, band: p.name })
-    setVfo(vfoMemory.current[p.name] ?? clampVfo(p, p.lo + (p.hi - p.lo) * 0.3))
+    goTo(vfoMemory.current[p.name] ?? clampVfo(p, p.lo + (p.hi - p.lo) * 0.3))
   }
 
   function logIt() {
@@ -322,7 +339,7 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
   const pct = (f: number) => `${((f - plan.lo) / span) * 100}%`
   const tickStep = span > 40_000 ? 10_000 : 5_000
   // where the passband sits on the band, relative to the VFO
-  const passLo = vfo + passCenter(pitch, width) - width / 2 - pitch
+  const passLo = vfo + (rit ?? 0) + passCenter(pitch, width) - width / 2 - pitch
 
   return (
     <section className="radio">
@@ -376,7 +393,7 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
                 className={s.freq === vfo ? 'active' : ''}
                 onClick={e => {
                   e.currentTarget.closest<HTMLElement>('[popover]')!.hidePopover()
-                  setVfo(s.freq)
+                  goTo(s.freq)
                 }}
               >
                 {s.call} {(s.freq / 1000).toFixed(1)} {s.park}
@@ -413,19 +430,31 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
           </Menu>
           <button
             className="softkey"
-            title="Zero-beat the strongest signal within ±500 Hz"
+            title="Zero-beat the strongest signal within ±500 Hz. With RIT on, your transmit frequency stays put"
             onClick={() => {
               const f = band.current?.autoTune()
-              if (f !== undefined) setVfo(f)
+              if (f === undefined) return
+              if (rit === null) setVfo(f)
+              else setRit(clampRit(f - vfo))
             }}
           >
             <small>Auto</small>
             Tune
           </button>
+          <button
+            className={`softkey ${rit === null ? '' : 'on'}`}
+            aria-pressed={rit !== null}
+            title="Listen off your transmit frequency. While it's on, tuning moves only the receiver"
+            onClick={() => setRit(rit === null ? 0 : null)}
+          >
+            <small>RIT</small>
+            {rit === null ? 'Off' : signed(rit)}
+          </button>
           <Menu label="Help" value="?">
             <h2>Tuning</h2>
             <p>Tune with the scroll wheel or ←/→ (Shift = ×10). Click a digit to choose the step ▼.</p>
             <p>Click the waterfall to jump to a signal, then Auto Tune to land on it.</p>
+            <p>Someone answers off your frequency? Turn RIT on and tune to them: only your receiver moves. Press it again to clear it.</p>
             <h2>Your key</h2>
             <p>
               Plug your paddle or straight key into a VBand-style USB adapter. It works like a keyboard: Left Ctrl is dit, Right Ctrl is dah, and a straight key can use either. No
@@ -437,6 +466,10 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
             <p>
               Every station is simulated, and nothing you send goes on the air. What you hear, and who hears you, depends on your grid square, your power, the time of day and
               today's solar conditions from NOAA (SFI and K). So set your grid: {FALLBACK_GRID} is used until you do. If a band is quiet, try another one or come back later.
+            </p>
+            <p>
+              Missed something? Ask for just that: NAME?, QTH?, RST?, RIG?, ANT?, PWR?, WX? or CALL?. AGN? repeats the whole over. Most ops come down to your speed; QRS slows them
+              further. When you're weak they miss things too, so send your report and name twice.
             </p>
             <h2>Something odd?</h2>
             <p>
@@ -500,7 +533,7 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
           className="waterfall"
           onClick={e => {
             const r = e.currentTarget.getBoundingClientRect()
-            setVfo(clampVfo(plan, plan.lo + ((e.clientX - r.left) / r.width) * span))
+            goTo(clampVfo(plan, plan.lo + ((e.clientX - r.left) / r.width) * span))
           }}
         >
           <canvas ref={scope} className="scope" width={WF_W * 2} height={SCOPE_H} />

@@ -212,6 +212,79 @@ test('pota: park references and checking the park you logged', async () => {
   assert.match(msg.potaCq(randomOp(new Date())), /^CQ POTA/)
 })
 
+test('ops: asking for one thing', async () => {
+  const { parseOver, msg, randomOp } = await import('./ops.ts')
+  const asks = (t: string) => parseOver(t).asks
+  for (const t of ['NAME?', 'UR NAME ?', 'PSE NAME AGN', 'NAME AGN PSE K', 'AGN NAME', 'PSE UR OP?', 'NM? NM?', 'NAME JONO UR NAME? (']) assert.deepEqual(asks(t), ['name'], t)
+  assert.deepEqual(asks('PSE NAME ES QTH?'), ['name', 'qth'])
+  assert.deepEqual(asks('RST? RIG? ANT? PWR? WX? CALL? PARK?'), ['rst', 'rig', 'ant', 'pwr', 'wx', 'call', 'park'])
+  for (const t of ['UR RST 579 579 NAME JONO JONO QTH BRISBANE HW? K', 'W1ABC DE VK4ALE TNX FER CALL = UR 599 K', 'PSE AGN', 'RST AGN 579 579 K', 'QRZ?', 'K1A?']) assert.deepEqual(asks(t), [], t)
+  assert.equal(parseOver('PSE NAME AGN').name, undefined)
+  const op = { ...randomOp(new Date()), call: 'W1ABC', name: 'BOB', bt: true }
+  assert.equal(msg.asked(op, ['name', 'rst'], '579'), 'NAME BOB BOB = UR RST 579 579 BK')
+})
+
+test('ops: a weak signal loses your report or name, less often when sent twice', async t => {
+  const { copyThrough, parseOver } = await import('./ops.ts')
+  const once = parseOver('UR RST 579 NAME JONO K'), twice = parseOver('UR RST 579 579 NAME JONO JONO K')
+  t.mock.method(Math, 'random', () => 0.4)
+  assert.deepEqual(copyThrough(once, 20), once)
+  assert.deepEqual(copyThrough(once, 1).lost, ['name', 'rst'])
+  assert.equal(copyThrough(once, 1).rst, undefined)
+  assert.deepEqual(copyThrough(twice, 1).lost, [])
+  assert.deepEqual(copyThrough(parseOver('CQ CQ DE VK4ALE K'), 1).lost, []) // nothing to lose
+})
+
+test('ops: weather fits the place, BT and slips read back cleanly', async () => {
+  const { msg, parseOver, randomOp, slip, wxAt } = await import('./ops.ts')
+  for (let i = 0; i < 3000; i++) {
+    const d = new Date(Date.UTC(2026, i % 12, 15, i % 24))
+    const [, sky, c] = /^(\w+) (-?\d+) C$/.exec(wxAt({ lat: (i % 140) - 60, lon: i % 180 }, d))!
+    assert.ok(sky !== 'SNOW' || +c <= 1, `${sky} ${c}`)
+    assert.ok(+c > -40 && +c < 45, c)
+  }
+  const bne = { lat: -27.5, lon: 153 }
+  const avg = (m: number) => Array.from({ length: 200 }, () => parseInt(wxAt(bne, new Date(Date.UTC(2026, m, 15))).split(' ')[1])).reduce((a, b) => a + b) / 200
+  assert.ok(avg(0) > avg(6) + 8) // January is summer down there
+  const op = { ...randomOp(new Date()), name: 'BOB', bt: true }
+  const info = msg.info(op, 'VK4ALE', '579', new Date())
+  assert.match(info, / = UR RST 579 579 = NAME BOB BOB = QTH /)
+  assert.deepEqual([parseOver(info).name, parseOver(info).rst], ['BOB', '579'])
+  assert.equal(slip(info, 0), info)
+  assert.equal(slip('BOSTON', 1).split(' EEE ')[1], 'BOSTON')
+  assert.ok(!'BOSTON'.startsWith(slip('BOSTON', 1).split(' EEE ')[0]))
+})
+
+test('morse: a fist has its own dahs and gaps, and your speed is read from your key-down time', async () => {
+  const { keyedWpm } = await import('./morse.ts')
+  const u = unitSec(20)
+  const heavy = timeline('TT', 20, 20, { dah: 4, gap: 0.8, jitter: 0 }).marks
+  assert.ok(Math.abs(heavy[0][1] - 4 * u) < 1e-9)
+  assert.ok(Math.abs(heavy[1][0] - heavy[0][1] - 2.4 * u) < 1e-9)
+  const down = timeline('CQ CQ DE VK4ALE K', 13).marks.reduce((n, [a, b]) => n + b - a, 0)
+  assert.ok(Math.abs(keyedWpm('CQ CQ DE VK4ALE K', down)! - 13) < 1e-6)
+  assert.equal(keyedWpm('E E', 0.1), undefined)
+})
+
+test('friends: remembered once, back another day, never twice on the band', async t => {
+  const { recall, remember } = await import('./friends.ts')
+  const { randomOp } = await import('./ops.ts')
+  const op = { ...randomOp(new Date()), call: 'VK2ABC', loc: { lat: -33, lon: 151 } }
+  const friends: import('./friends.ts').Friend[] = []
+  const t0 = Date.UTC(2026, 0, 10, 0)
+  remember(friends, op, 'VK4ALE', 'JONO', t0)
+  remember(friends, op, 'VK4ALE', undefined, t0) // a POTA contact: no name, they still have it
+  assert.deepEqual(friends.map(f => [f.you, f.name]), [['VK4ALE', 'JONO']])
+  t.mock.method(Math, 'random', () => 0.1)
+  const nextDay = new Date(t0 + 24 * 3600e3)
+  assert.equal(recall(friends, nextDay, [], 0.2)?.call, 'VK2ABC')
+  assert.equal(recall(friends, nextDay, ['VK2ABC'], 0.2), undefined)
+  assert.equal(recall(friends, new Date(t0 + 3600e3), [], 0.2), undefined)
+  assert.equal(recall([], nextDay, [], 1), undefined)
+  for (let i = 0; i < 400; i++) remember(friends, { ...op, call: `K1${i}` }, 'VK4ALE', undefined, t0)
+  assert.equal(friends.length, 300)
+})
+
 test('keyer: iambic A vs B on a squeezed C', async () => {
   const { nextElement } = await import('./keyer.ts')
   // squeeze dah-first, hold for dah-dit-dah, release both during that second dah

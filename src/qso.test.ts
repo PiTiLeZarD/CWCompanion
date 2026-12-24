@@ -1,17 +1,19 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import type { Station } from './band.ts'
-import { parseOver, type Qso } from './ops.ts'
+import type { Friend } from './friends.ts'
+import { parseOver, type Over, type Qso } from './ops.ts'
 import { qsoScripts } from './qso.ts'
 
 /** The scripts, with you keying `overs` in turn. null, or none left: a timeout. An Error: the band is switched off. sent: all they keyed. */
-function setup(t: TestContext, overs: (string | null | Error)[]) {
+function setup(t: TestContext, overs: (string | null | Error | Over)[], yourWpm?: number) {
   t.mock.method(Math, 'random', () => 0.6) // a standard QSO on 20 m: info, then bye. No other hunters, no other callers.
   const s = {
     call: 'W1ABC', name: 'BOB', qth: 'BOSTON', loc: { lat: 42, lon: -71 }, watts: 100, rig: 'K3', ant: 'YAGI', park: 'US-1234',
     wpm: 20, eff: 20, lazyRst: false, dbm: -73, youDbm: -73, youSnr: 20, freq: 14_030_000,
   } as Station
   const sent: string[] = []
+  const friends: Friend[] = []
   const log: Qso[] = [] // one entry per QSO, however often it's updated
   const statuses: string[] = []
   let told: Qso | undefined // the QSO as last announced
@@ -22,8 +24,9 @@ function setup(t: TestContext, overs: (string | null | Error)[]) {
   }
   const scripts = qsoScripts({
     plan: { name: '20m' } as Parameters<typeof qsoScripts>[0]['plan'],
-    world: { me: { lat: 40, lon: -75 }, watts: 100 } as Parameters<typeof qsoScripts>[0]['world'],
+    world: { me: { lat: 40, lon: -75 }, watts: 100, friends } as unknown as Parameters<typeof qsoScripts>[0]['world'],
     stations: [s],
+    newOp: () => assert.fail('nobody else on the band'),
     addStation: () => assert.fail('nobody else on the band'),
     remove: () => {},
     sleep: async () => {},
@@ -34,8 +37,9 @@ function setup(t: TestContext, overs: (string | null | Error)[]) {
       allTold()
       const o = overs.shift()
       if (o instanceof Error) throw o
-      return o ? parseOver(o) : null
+      return typeof o === 'string' ? parseOver(o) : (o ?? null)
     },
+    yourWpm: () => yourWpm,
     myCall: () => 'VK4ALE',
     onQso: q => {
       if (!log.includes(q)) log.push(q)
@@ -43,7 +47,8 @@ function setup(t: TestContext, overs: (string | null | Error)[]) {
       told = { ...q }
     },
   })
-  return { s, sent, log, statuses, ...scripts }
+  s.op = { ...s }
+  return { s, sent, friends, log, statuses, ...scripts }
 }
 
 const REPORT = 'W1ABC DE VK4ALE UR RST 579 579 NAME JONO JONO QTH BRISBANE W1ABC DE VK4ALE ('
@@ -119,4 +124,54 @@ test('qso: POTA, a hunter works you', async t => {
   assert.match(sent[0], /W1ABC/)
   assert.match(sent[1], /5NN/)
   assert.deepEqual(log, [{ call: 'W1ABC', sent: '559', rcvd: '5NN', name: '', qth: '', status: 'logged', wpm: 20, you: 'VK4ALE' }])
+})
+
+test('qso: you ask for one thing, they send just that and wait', async t => {
+  const { s, sent, log, cqer } = setup(t, ['W1ABC DE VK4ALE K', 'NAME?', 'PSE QTH AGN', 'RIG?', REPORT, '73'])
+  await cqer(s)
+  assert.deepEqual(sent.slice(2, 5), ['NAME BOB BOB BK', 'QTH BOSTON BOSTON BK', 'RIG K3 K3 BK'])
+  assert.match(sent[5], /TNX FER QSO JONO/)
+  assert.equal(log[0].status, 'logged')
+})
+
+test('qso: they missed your report and name, ask for them, and take a bare answer', async t => {
+  const o = { ...parseOver(REPORT), rst: undefined, name: undefined, lost: ['rst', 'name'] as Over['lost'] }
+  const { s, sent, log, cqer } = setup(t, ['W1ABC DE VK4ALE K', o, 'R 579 579 JONO JONO BK', '73'])
+  await cqer(s)
+  assert.match(sent[2], /RST ES NAME/)
+  assert.match(sent[3], /TNX FER QSO JONO 73/)
+  assert.deepEqual([log[0].sent, log[0].status], ['579', 'logged'])
+})
+
+test('qso: they come down to your speed, not up to it', async t => {
+  const slow = setup(t, ['W1ABC DE VK4ALE K', REPORT, '73'], 13)
+  await slow.cqer(slow.s)
+  assert.deepEqual([slow.s.wpm, slow.log[0].wpm, slow.friends[0].op.wpm], [13, 13, 20]) // remembered at their own speed
+  // a guess, not a readout: it depends on the op
+  for (const [luck, wpm] of [[0, 14], [0.84, 18]]) {
+    const guess = setup(t, [null, null], 16)
+    t.mock.method(Math, 'random', () => luck)
+    guess.s.you = 'VK4ALE'
+    await guess.responder(guess.s)
+    assert.equal(guess.s.wpm, wpm)
+  }
+  const fast = setup(t, ['W1ABC DE VK4ALE K', REPORT, '73'], 30)
+  await fast.cqer(fast.s)
+  assert.equal(fast.s.wpm, 20)
+})
+
+test('qso: they know you the second time, under the same call only', async t => {
+  const { s, sent, friends, responder } = setup(t, [REPORT, '73', 'W1ABC DE VK4ALE UR 579 579 QTH BRISBANE K', '73', REPORT, '73'])
+  s.you = 'VK4ALE'
+  await responder(s)
+  assert.deepEqual(friends.map(f => [f.op.call, f.you, f.name]), [['W1ABC', 'VK4ALE', 'JONO']])
+  const again = sent.length
+  s.you = 'VK4ALE'
+  await responder(s)
+  assert.match(sent[again + 1], /G[MAE] JONO TNX AGN UR RST 599 599 NAME BOB QTH BOSTON HW/)
+  assert.match(sent[again + 2], /^TU JONO 73/) // your name, though you didn't send it
+  const other = sent.length
+  s.you = 'VK2XYZ'
+  await responder(s)
+  assert.doesNotMatch(sent[other + 1], /TNX AGN/)
 })

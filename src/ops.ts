@@ -1,4 +1,5 @@
-import { localHour, type LatLon } from './geo.ts'
+import { localHour, sunElevation, type LatLon } from './geo.ts'
+import { MACHINE, type Fist } from './morse.ts'
 
 export const pick = <T,>(a: readonly T[]) => a[Math.floor(Math.random() * a.length)]
 export const rand = (lo: number, hi: number) => lo + Math.random() * (hi - lo)
@@ -410,7 +411,6 @@ export const REGIONS: Region[] = [
 const ANTS: [string, number][] = [['DIPOLE', 0], ['VERTICAL', -2], ['EFHW', -1], ['YAGI', 7], ['LOOP', 1], ['G5RV', 0], ['HEXBEAM', 5], ['WIRE', -3]]
 const RIGS = ['IC7300', 'K3', 'FT991', 'TS590', 'FT710', 'K4', 'FTDX10', 'IC7610', 'TS890', 'HOMEBREW']
 const QRP_RIGS = ['QMX', 'KX2', 'KX3', 'IC705', 'QCX', 'FT818']
-const WX = ['SUNNY', 'CLOUDY', 'RAIN', 'WINDY', 'SNOW', 'FOG', 'CLEAR', 'OVERCAST']
 const A_Z = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ']
 
 export type Op = {
@@ -423,7 +423,9 @@ export type Op = {
   antGain: number
   rig: string
   wpm: number
-  fist: number // timing jitter, 0 = machine sent
+  fist: Fist
+  bt: boolean // sends BT between thoughts
+  wx: string
   lazyRst: boolean // sends 599 whatever your signal
   park: string // a POTA park near them, used if they go out activating
 }
@@ -439,12 +441,23 @@ export const PARK: Record<string, string> = {
   KL: 'US', KP: 'US', CO: 'CU', HI: 'DO', '6Y': 'JM', '9Y': 'TT', TI: 'CR', HK: 'CO', YV: 'VE', HC: 'EC', OA: 'PE', CE: 'CL', CX: 'UY', ZP: 'PY', CP: 'BO', '3D': 'FJ', FK: 'NC',
 }
 
+/** How likely someone there is on the air: nobody's on at 3am local (well, almost nobody). */
+export function onAir(p: LatLon, d: Date) {
+  const h = localHour(p, d)
+  return h >= 7 && h < 23 ? 1 : h >= 5 && h < 7 ? 0.4 : 0.1
+}
+
+/** Weather that fits the latitude, the season and whether the sun is up. */
+export function wxAt(p: LatLon, d: Date) {
+  const lat = Math.abs(p.lat)
+  const summer = Math.cos((2 * Math.PI * (d.getUTCMonth() - 6.5)) / 12) * Math.sign(p.lat) // 1 in late July up north, -1 down south
+  const c = Math.round(34 - 0.45 * lat + 0.25 * lat * summer + rand(-6, 6))
+  const sky = ['CLOUDY', 'WINDY', 'FOG', 'OVERCAST', c <= 1 ? 'SNOW' : 'RAIN', sunElevation(p, d) > 0 ? 'SUNNY' : 'CLEAR']
+  return `${pick(sky)} ${c} C`
+}
+
 function weightedRegion(d: Date) {
-  // nobody's on at 3am local (well, almost nobody)
-  const w = REGIONS.map(r => {
-    const h = localHour({ lat: r.places[0][1], lon: r.places[0][2] }, d)
-    return r.w * (h >= 7 && h < 23 ? 1 : h >= 5 && h < 7 ? 0.4 : 0.1)
-  })
+  const w = REGIONS.map(r => r.w * onAir({ lat: r.places[0][1], lon: r.places[0][2] }, d))
   let x = Math.random() * w.reduce((a, b) => a + b)
   return REGIONS.find((_, i) => (x -= w[i]) < 0) ?? REGIONS[0]
 }
@@ -456,17 +469,20 @@ export function randomOp(d: Date): Op {
     pick(r.pfx) + pick([...(area || '0123456789')]) + pick([...(sfx ?? A_Z)]) + Array.from({ length: Math.floor(Math.random() * 3) }, () => pick(A_Z)).join('')
   const watts = pick([5, 5, 10, 50, 100, 100, 100, 100, 100, 100, 500, 1000, 1500, 2000])
   const [ant, antGain] = pick(ANTS)
+  const loc = { lat: lat + rand(-1, 1), lon: lon + rand(-1, 1) }
   return {
     call,
     name: pick(r.names.split(' ')),
     qth,
-    loc: { lat: lat + rand(-1, 1), lon: lon + rand(-1, 1) },
+    loc,
     watts,
     ant,
     antGain,
     rig: pick(watts <= 10 ? QRP_RIGS : RIGS),
     wpm: Math.round(rand(14, 32)),
-    fist: Math.random() < 0.3 ? 0 : rand(0.03, 0.12),
+    fist: Math.random() < 0.3 ? MACHINE : { dah: rand(2.6, 4), gap: rand(0.7, 1.4), jitter: rand(0.02, 0.06) },
+    bt: Math.random() < 0.7,
+    wx: wxAt(loc, d),
     lazyRst: Math.random() < 0.3,
     park: `${PARK[r.pfx[0]]}-${String(Math.floor(rand(1, 10000))).padStart(4, '0')}`,
   }
@@ -484,30 +500,69 @@ const greet = (op: Op, d: Date) => {
   const h = localHour(op.loc, d)
   return h < 12 ? 'GM' : h < 18 ? 'GA' : 'GE'
 }
-const wx = () => `WX ${pick(WX)} ${Math.round(rand(-5, 35))} C`
+/** Between two thoughts: BT, or just a space for those who don't bother. */
+const bt = (a: Op) => (a.bt ? ' = ' : ' ')
+const times = (n: number, x: string) => Array(n).fill(x).join(' ')
+
+/** A human slip now and then: a wrong letter, the error signal, and the word again. */
+export const slip = (text: string, chance: number) =>
+  text
+    .split(' ')
+    .map(w => {
+      if (w.length < 3 || Math.random() >= chance) return w
+      const k = 1 + Math.floor(Math.random() * (w.length - 1))
+      return `${w.slice(0, k)}${pick([...'ETIANMS'].filter(c => c !== w[k]))} EEE ${w}`
+    })
+    .join(' ')
 
 // '~' is the SK prosign, '(' is KN, '#' is BK (see morse.ts)
 export const msg = {
   cq: (a: Op) => pick([`CQ CQ CQ DE ${a.call} ${a.call} K`, `CQ CQ DE ${a.call} ${a.call} ${a.call} K`, `CQ CQ CQ DE ${a.call} ${a.call} PSE K`]),
   answer: (b: Op, to: string) => pick([`${to} DE ${b.call} ${b.call} K`, `${to} DE ${b.call} K`, `DE ${b.call} ${b.call}`]),
-  /** First full over: report, name, QTH. tnx = the name we copied from them, if any. */
-  info: (a: Op, to: string, report: string, d: Date, tnx?: string) =>
-    `${to} DE ${a.call} ${tnx ? `R TNX ${tnx}` : `${greet(a, d)} TNX FER CALL`} UR RST ${report} ${report} NAME ${a.name} ${a.name} QTH ${a.qth} ${a.qth} HW? ${to} DE ${a.call} (`,
+  /** First full over: report, name, QTH. tnx: the name we copied from them, if any. again: the name of someone we've worked before. weak: they may struggle to copy us too. */
+  info: (a: Op, to: string, report: string, d: Date, { tnx, again, weak = false }: { tnx?: string; again?: string; weak?: boolean } = {}) => {
+    const n = (weak ? 3 : 2) - (again ? 1 : 0) // an old friend needs less of an introduction
+    return [
+      `${to} DE ${a.call} ${again ? `${greet(a, d)} ${again} TNX AGN` : tnx ? `R TNX ${tnx}` : `${greet(a, d)} TNX FER CALL`}`,
+      `UR RST ${times(weak ? 3 : 2, report)}`,
+      `NAME ${times(n, a.name)}`,
+      `QTH ${times(n, a.qth)}`,
+      `HW? ${to} DE ${a.call} (`,
+    ].join(bt(a))
+  },
   /** Report and out, the way most DX QSOs go. Half of them cut the nines. */
-  quick: (a: Op, to: string, report: string, d: Date) => {
-    const r = Math.random() < 0.5 ? report.replace(/9/g, 'N') : report
-    return pick([`${to} DE ${a.call} ${greet(a, d)} UR ${r} ${r} BK`, `R ${to} UR ${r} ${r} TU BK`, `${to} DE ${a.call} TNX UR RST ${r} ${r} K`])
+  quick: (a: Op, to: string, report: string, d: Date, { again, weak = false }: { again?: string; weak?: boolean } = {}) => {
+    const r = times(weak ? 3 : 2, Math.random() < 0.5 ? report.replace(/9/g, 'N') : report)
+    if (again) return `${to} DE ${a.call} ${greet(a, d)} ${again} TNX AGN UR ${r} BK`
+    return pick([`${to} DE ${a.call} ${greet(a, d)} UR ${r} BK`, `R ${to} UR ${r} TU BK`, `${to} DE ${a.call} TNX UR RST ${r} K`])
   },
   station: (a: Op, to: string, name?: string) =>
-    `${to} DE ${a.call} R FB ${name ?? 'OM'} RIG ${a.rig} PWR ${a.watts} W ANT ${a.ant} ${wx()} ${to} DE ${a.call} (`,
-  bye: (a: Op, to: string, name?: string) => `${to} DE ${a.call} R TNX FER QSO ${name ?? 'OM'} 73 ES GUD DX ${to} DE ${a.call} ~`,
+    [`${to} DE ${a.call} R FB ${name ?? 'OM'}`, `RIG ${a.rig} PWR ${a.watts} W`, `ANT ${a.ant}`, `WX ${a.wx}`, `${to} DE ${a.call} (`].join(bt(a)),
+  /** You asked for something ("NAME?"): just that, twice. */
+  asked: (a: Op, asks: Ask[], report: string, park?: string) => {
+    const item: Record<Ask, string> = {
+      name: `NAME ${times(2, a.name)}`,
+      qth: `QTH ${times(2, a.qth)}`,
+      rst: `UR RST ${times(2, report)}`,
+      rig: `RIG ${times(2, a.rig)}`,
+      ant: `ANT ${times(2, a.ant)}`,
+      pwr: `PWR ${times(2, `${a.watts} W`)}`,
+      wx: `WX ${times(2, a.wx)}`,
+      call: `DE ${times(2, a.call)}`,
+      park: park ? times(2, park) : 'NO PARK HR',
+    }
+    return `${asks.map(k => item[k]).join(bt(a))} BK`
+  },
+  /** They missed part of your over. */
+  missed: (what: string) => pick([`${what}?`, `PSE ${what} AGN BK`, `QSB QSB PSE ${what} AGN BK`]),
+  bye: (a: Op, to: string, name?: string) => `${to} DE ${a.call} R TNX FER QSO ${name ?? 'OM'}${bt(a)}73 ES GUD DX ${to} DE ${a.call} ~`,
   lastBye: (a: Op, to: string, name?: string) => `TU ${name ? `${name} ` : ''}73 ${to} DE ${a.call} ~ E E`,
   busy: () => pick(['QRL', 'C', 'YES', 'QRL PSE QSY', 'PSE QSY']),
   // POTA: short and fast. Activators rarely send their park; hunters read it off the spots.
   potaCq: (a: Op) => pick([`CQ POTA CQ POTA DE ${a.call} ${a.call} K`, `CQ POTA DE ${a.call} ${a.call} POTA K`, `CQ POTA CQ POTA DE ${a.call} K`]),
   potaCall: (h: Op) => pick([h.call, h.call, `${h.call} ${h.call}`, `DE ${h.call}`]),
-  potaReport: (to: string, r: string) => pick([`${to} ${r} ${r} BK`, `${to} UR ${r} BK`, `${to} GM UR ${r} ${r} BK`, `${to} TU ${r} BK`]),
-  potaHunterReply: (r: string) => pick([`BK TU UR ${r} ${r} 73 BK`, `R TU ${r} ${r} 73`, `BK TU ${r} 73 BK`, `RR UR ${r} TU 73 E E`]),
+  potaReport: (to: string, r: string, again?: string) => again ? `${to} GM ${again} UR ${r} ${r} BK` : pick([`${to} ${r} ${r} BK`, `${to} UR ${r} BK`, `${to} GM UR ${r} ${r} BK`, `${to} TU ${r} BK`]),
+  potaHunterReply: (r: string, again?: string) => again ? `BK TU ${again} UR ${r} ${r} 73 BK` : pick([`BK TU UR ${r} ${r} 73 BK`, `R TU ${r} ${r} 73`, `BK TU ${r} 73 BK`, `RR UR ${r} TU 73 E E`]),
   potaTu: (a: Op) => pick(['TU 73 QRZ?', `TU 73 DE ${a.call}`, 'TU QRZ?', `E E TU ${a.call}`]),
 }
 
@@ -524,7 +579,7 @@ export function nearCall(a: string, b: string) {
   return x.slice(1) === y.slice(1) || x === y.slice(1) || x.slice(1) === y
 }
 
-const NAME_STOP = new Set(['QTH', 'RST', 'UR', 'WX', 'RIG', 'ANT', 'PWR', 'HW', 'HW?', 'ES', 'BK', 'K', '=', '#', '(', '~'])
+const NAME_STOP = new Set(['AGN', 'PSE', 'QTH', 'RST', 'UR', 'WX', 'RIG', 'ANT', 'PWR', 'HW', 'HW?', 'ES', 'BK', 'K', '=', '#', '(', '~'])
 /** The name after NAME/NM/OP, copied the way a person would: "J ON JON" is JON (the most repeated word or run-together pair, then the longest). */
 function copyName(words: string[]) {
   const i = words.findIndex(w => w === 'NAME' || w === 'NM' || w === 'OP')
@@ -538,6 +593,21 @@ function copyName(words: string[]) {
   const n = (w: string) => cands.filter(c => c === w).length
   return cands.sort((a, b) => n(b) - n(a) || b.length - a.length)[0]
 }
+
+/** Your name when they asked for it: "JONO JONO BK" will do, without NAME in front. */
+export function answeredName(o: Over) {
+  const filler = new Set(['R', 'RR', 'DE', 'BK', 'MY', 'ES', 'OK', 'UR', 'RST', 'TU'])
+  return o.name ?? copyName(['NAME', ...o.text.split(' ').filter(w => !filler.has(w) && !isCall(w))])
+}
+
+export type Ask = 'name' | 'qth' | 'rst' | 'rig' | 'ant' | 'pwr' | 'wx' | 'call' | 'park'
+const ASKS: Record<string, Ask> = { NAME: 'name', NM: 'name', OP: 'name', QTH: 'qth', RST: 'rst', RIG: 'rig', ANT: 'ant', PWR: 'pwr', WX: 'wx', CALL: 'call', PARK: 'park', REF: 'park' }
+const ITEM = `(?:${Object.keys(ASKS).join('|')})`
+const ITEMS = `\\b(${ITEM}(?: (?:ES )?${ITEM})*)`
+// "NAME?", "NAME ES QTH?", "RST AGN", "NAME PSE AGN", or an over that ends in "PSE NAME" / "AGN NAME"
+const END = '(?= ?(?:K|BK|KN|[(#+])?$)'
+const ASKED = new RegExp(`${ITEMS}(?:\\?| (?:PSE )?AGN(?: PSE)?(?:\\?|${END}))|\\b(?:PSE|AGN) ${ITEMS}${END}`, 'g')
+const askedFor = (t: string) => [...new Set([...t.matchAll(ASKED)].flatMap(m => (m[1] ?? m[2]).split(' ').flatMap(w => ASKS[w] ?? [])))]
 
 // the "dit dit" that ends a QSO, on its own or before a K. Not a longer run of E's: that's an error signal.
 const DIT_DIT = /(?<!\bE )\bE ?E(?: K)?$/
@@ -564,12 +634,23 @@ export function parseOver(text: string) {
     name: copyName(words),
     // right after RST/UR a person expects a report, so "5 79" still reads as 579
     rst: /\b(?:RST|UR)(?: IS)? ([1-5]) ?([1-9N]) ?([1-9N])\b/.exec(t)?.slice(1).join('') ?? /\b([345][1-9N][9N])\b/.exec(t)?.[1],
+    asks: askedFor(t),
+    lost: [] as Lost[], // what they missed of it: see copyThrough
     /** Partial call with '?', e.g. "K1A?" or "?" alone. QRZ? and AGN? ask everyone to call again. */
-    partial: /(^|\s)(?!(?:QRZ|AGN)\?)([A-Z0-9/]*)\?$/.exec(t)?.[2],
+    partial: /(^|\s)(?!(?:QRZ|AGN|CALL|NAME)\?)([A-Z0-9/]*)\?$/.exec(t)?.[2],
   }
 }
 
 export type Over = ReturnType<typeof parseOver>
+type Lost = 'name' | 'rst'
+
+/** What's left of your over at this SNR: near the noise they miss your report or name, less often if you sent it more than once. */
+export function copyThrough(o: Over, snr: number): Over {
+  const miss = Math.min(0.6, Math.max(0, (10 - snr) / 16))
+  const words = o.text.split(' ')
+  const lost = (['name', 'rst'] as const).filter(k => o[k] && Math.random() < miss ** Math.max(1, words.filter(w => w === o[k]).length))
+  return { ...o, lost, name: lost.includes('name') ? undefined : o.name, rst: lost.includes('rst') ? undefined : o.rst }
+}
 
 export type LogFields = { call: string; sent: string; rcvd: string; name: string; qth: string; park?: string } // park: theirs, when you hunt them
 /** What really happened: what they sent you (rcvd), what they copied from you (sent), and whether they logged you. */
