@@ -39,6 +39,7 @@ test('receiver: S-units and filter', () => {
   assert.equal(sUnits(-140), 'S0')
   const c = passCenter(600, 500)
   assert.equal(filterGain(600, c, 500), 1)
+  assert.ok(filterGain(850, c, 500) === 1 && filterGain(851, c, 500) < 1) // passband edge: as far as Auto Tune reaches
   assert.ok(filterGain(1100, c, 500) < 0.01) // 500 Hz off in a 500 Hz filter: inaudible
   assert.equal(filterGain(50, c, 500), 0)
   assert.equal(passCenter(600, 2400), 1500)
@@ -363,4 +364,29 @@ test('score: open-ended, for text still scrolling in', () => {
   assert.deepEqual([skipped.missed, skipped.wrong, skipped.extra], [8, 0, 0])
   assert.equal(score('ABC', '', true).total, 0)
   assert.equal(recentAccuracy(s.ops, 3), 2 / 3)
+})
+
+test('overs: split on a handover or a long pause, without a leading space', async t => {
+  const { trackOvers } = await import('./band.ts')
+  const { keyerBus } = await import('./keyer.ts')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const send = (s: string) => [...s].forEach(c => keyerBus.dispatchEvent(new CustomEvent('char', { detail: c })))
+  const done: string[] = []
+  let live = ''
+  const stop = trackOvers(o => (live = o), o => done.push(o))
+  send(' CQ K')
+  assert.equal(live, 'CQ K')
+  t.mock.timers.tick(1500)
+  assert.deepEqual(done, ['CQ K'])
+  send('TEST ')
+  t.mock.timers.tick(4000)
+  keyerBus.dispatchEvent(new CustomEvent('tx', { detail: [0, 1] })) // still keying
+  t.mock.timers.tick(4000)
+  assert.equal(done.length, 1)
+  t.mock.timers.tick(1000)
+  assert.deepEqual(done, ['CQ K', 'TEST '])
+  send('E')
+  stop()
+  t.mock.timers.tick(5000)
+  assert.equal(done.length, 2)
 })

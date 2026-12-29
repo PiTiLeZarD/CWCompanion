@@ -1,8 +1,9 @@
 import { audio, keyMarks, now } from './audio.ts'
 import { recall, type Friend } from './friends.ts'
 import { localHour, type LatLon } from './geo.ts'
+import { keyerBus } from './keyer.ts'
 import { keyedWpm, timeline, type Mark } from './morse.ts'
-import { copyThrough, msg, nearCall, parseOver, pick, rand, randomOp, slip, type LogFields, type Op, type Over, type Qso } from './ops.ts'
+import { copyThrough, handsOver, msg, nearCall, parseOver, pick, rand, randomOp, slip, type LogFields, type Op, type Over, type Qso } from './ops.ts'
 import { noiseDbmHz, pathDbm, type BandPlan, type Solar } from './propagation.ts'
 import { qsoScripts } from './qso.ts'
 import { trace } from './trace.ts'
@@ -12,6 +13,33 @@ const CW_BW_DB = 27 // 10·log10(500 Hz): what the other ops listen through
 const HEARING_HZ = 300 // how far off their frequency an op still hears you
 export const HANDOVER_MS = 1500 // after K, KN, BK, SK, AR, '?' or dit dit, this much silence hands the over to them
 export const OVER_END_MS = 5000 // without one, they wait this long in case you're still going
+
+/** Splits your keying into overs: onText gets the over so far on every letter, onEnd the whole over once you hand over or stop. Returns a cleanup. */
+export function trackOvers(onText: (over: string) => void, onEnd: (over: string) => void) {
+  let over = ''
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const arm = () => {
+    clearTimeout(timer)
+    timer = setTimeout(() => {
+      const done = over
+      over = ''
+      if (done.trim()) onEnd(done)
+    }, handsOver(over) ? HANDOVER_MS : OVER_END_MS)
+  }
+  const onChar = (e: Event) => {
+    const c = (e as CustomEvent<string>).detail
+    if (!over && c === ' ') return // the word space after a letter keyed before this over
+    onText((over += c))
+    arm()
+  }
+  keyerBus.addEventListener('tx', arm)
+  keyerBus.addEventListener('char', onChar)
+  return () => {
+    clearTimeout(timer)
+    keyerBus.removeEventListener('tx', arm)
+    keyerBus.removeEventListener('char', onChar)
+  }
+}
 
 // Receiver levels are in "dBm scale": an rms of 1 is -30 dBm. S9 = -73 dBm, 6 dB per S-unit.
 const rmsOf = (dbm: number) => 10 ** ((dbm + 30) / 20)
@@ -554,11 +582,12 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     noiseDbmHz: () => noiseHz,
     /** POTA activators on the band, like the spots page. */
     spots: () => [...activators].map(s => ({ call: s.call, freq: s.freq, park: s.park })),
-    /** AUTO TUNE, like an Icom: the strongest signal keyed in the last 2 s within ±500 Hz of where you listen and above the noise. */
+    /** AUTO TUNE: the strongest signal keyed in the last 2 s inside your filter's passband and above the noise. */
     autoTune() {
       const t = now()
+      const c = passCenter(rx.pitch, rx.width)
       const floor = noiseHz + 10 * Math.log10(rx.width)
-      const heard = stations.filter(s => Math.abs(s.freq - listenHz()) <= 500 && keyedBetween(s, t - 2, t) && s.dbm + qsbDb(s, t) > floor)
+      const heard = stations.filter(s => filterGain(rx.pitch + s.freq - listenHz(), c, rx.width) === 1 && keyedBetween(s, t - 2, t) && s.dbm + qsbDb(s, t) > floor)
       return heard.sort((a, b) => b.dbm - a.dbm)[0]?.freq
     },
     set(p: Partial<Rx>) {

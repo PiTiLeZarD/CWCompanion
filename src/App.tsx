@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { play, setFreq, stopPlayback } from './audio.ts'
+import { OVER_END_MS, trackOvers } from './band.ts'
 import { startKeyer, type KeyerMode } from './keyer.ts'
 import { randomText } from './morse.ts'
 import Prosigns from './Prosigns.tsx'
@@ -21,6 +22,7 @@ export default function App() {
   })
   const [mode, setMode] = useState<Mode>('radio')
   const [typed, setTyped] = useState('')
+  const [overs, setOvers] = useState<string[]>([]) // what you sent in the Keyer tab, newest first; here so it survives a tab switch
   const sRef = useRef(s)
 
   useEffect(() => {
@@ -89,11 +91,7 @@ export default function App() {
           {settings}
         </Radio>
       ) : mode === 'key' ? (
-        <section>
-          <p className="hint">Send with your paddle (Left Ctrl or [ = dit, Right Ctrl or ] = dah). Decoded text:</p>
-          <div className="decoded">{typed ? <Prosigns text={typed} /> : '…'}</div>
-          <button onClick={() => setTyped('')}>Clear</button>
-        </section>
+        <KeyerPad overs={overs} setOvers={setOvers} />
       ) : (
         mode === 'scroll' ? (
           <ReadDrill wpm={s.wpm} typed={typed} setTyped={setTyped} />
@@ -102,6 +100,46 @@ export default function App() {
         )
       )}
     </main>
+  )
+}
+
+/** Free sending: each over folds into the history once you hand over or stop, like on the radio. */
+function KeyerPad({ overs, setOvers }: { overs: string[]; setOvers: Dispatch<SetStateAction<string[]>> }) {
+  const [over, setOver] = useState('')
+  const [session, setSession] = useState(0) // bumps on Clear, to drop the over in progress
+
+  useEffect(
+    () =>
+      trackOvers(setOver, done => {
+        setOvers(o => [done, ...o])
+        setOver('')
+      }),
+    [session, setOvers],
+  )
+
+  return (
+    <section>
+      <p className="hint">
+        Send with your paddle (Left Ctrl or [ = dit, Right Ctrl or ] = dah). End with K, KN, SK or ?, or pause {OVER_END_MS / 1000}s, to start a new line.
+      </p>
+      <div className="decoded">{over ? <Prosigns text={over} /> : '…'}</div>
+      <button
+        onClick={() => {
+          setOver('')
+          setOvers([])
+          setSession(n => n + 1)
+        }}
+      >
+        Clear
+      </button>
+      <ul className="overs">
+        {overs.map((o, i) => (
+          <li key={overs.length - i}>
+            <Prosigns text={o} />
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }
 

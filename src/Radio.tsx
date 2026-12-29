@@ -1,8 +1,8 @@
 import { memo, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { now } from './audio.ts'
-import { HANDOVER_MS, OVER_END_MS, passCenter, sUnits, startBand, type Band, type QsoLog, type World } from './band.ts'
+import { OVER_END_MS, passCenter, sUnits, startBand, trackOvers, type Band, type QsoLog, type World } from './band.ts'
 import type { Friend } from './friends.ts'
-import { checkQso, handsOver, type Check, type LogFields, type Qso } from './ops.ts'
+import { checkQso, type Check, type LogFields, type Qso } from './ops.ts'
 import { gridToLatLon, latLonToGrid } from './geo.ts'
 import { keyerBus } from './keyer.ts'
 import { Menu, PickMenu } from './Menu.tsx'
@@ -246,33 +246,15 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
 
   // your transmissions: mute the receiver while keyed, and hand each finished over to the band
   useEffect(() => {
-    let over = ''
-    let timer = 0
-    const arm = () => {
-      clearTimeout(timer)
-      timer = setTimeout(() => {
-        if (over.trim()) band.current?.userOver(over)
-        over = ''
-      }, handsOver(over) ? HANDOVER_MS : OVER_END_MS)
-    }
     const onTx = (e: Event) => {
       const [t0, t1] = (e as CustomEvent<[number, number]>).detail
       band.current?.txKey(t0, t1)
-      arm()
-    }
-    const onChar = (e: Event) => {
-      const c = (e as CustomEvent<string>).detail
-      if (!over) setTx('')
-      over += c
-      setTx(t => t + c)
-      arm()
     }
     keyerBus.addEventListener('tx', onTx)
-    keyerBus.addEventListener('char', onChar)
+    const untrack = trackOvers(setTx, over => band.current?.userOver(over))
     return () => {
-      clearTimeout(timer)
       keyerBus.removeEventListener('tx', onTx)
-      keyerBus.removeEventListener('char', onChar)
+      untrack()
     }
   }, [])
 
@@ -430,7 +412,7 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
           </Menu>
           <button
             className="softkey"
-            title="Zero-beat the strongest signal within ±500 Hz. With RIT on, your transmit frequency stays put"
+            title="Zero-beat the strongest signal inside your filter. With RIT on, your transmit frequency stays put"
             onClick={() => {
               const f = band.current?.autoTune()
               if (f === undefined) return
@@ -453,7 +435,7 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
           <Menu label="Help" value="?">
             <h2>Tuning</h2>
             <p>Tune with the scroll wheel or ←/→ (Shift = ×10). Click a digit to choose the step ▼.</p>
-            <p>Click the waterfall to jump to a signal, then Auto Tune to land on it.</p>
+            <p>Click the waterfall to jump to a signal, then Auto Tune to land on it. It only reaches as far as your filter: widen it if nothing happens.</p>
             <p>Someone answers off your frequency? Turn RIT on and tune to them: only your receiver moves. Press it again to clear it.</p>
             <h2>Your key</h2>
             <p>
