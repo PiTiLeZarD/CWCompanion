@@ -42,7 +42,7 @@ One fixed population, about 3 million ops worldwide, each with their own behavio
 
 - [ ] Custom drill text (paste your own, or CW Academy word lists) — `src/morse.ts:50`.
 - [ ] Copy by ear: endless mode with live stats, like Read & type.
-- [ ] Track progress over sessions (accuracy, WPM, trouble letters over time).
+- [ ] Read & type, Copy by ear: track progress over sessions, like Scales (accuracy, WPM, trouble letters over time).
 
 ## Known limits
 

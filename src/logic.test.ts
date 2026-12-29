@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { recentAccuracy, score } from './score.ts'
 import { MORSE, decode, gapUnitSec, showProsigns, timeline, unitSec } from './morse.ts'
-import { runScale, SCALES } from './scales.ts'
+import { rate, runScale, SCALES } from './scales.ts'
 import { filterGain, passCenter, sUnits, tuneReach } from './band.ts'
 
 test('score: perfect, missing, wrong, extra', () => {
@@ -407,4 +407,14 @@ test('scales: a slip sends you back to the start of the group', () => {
   assert.deepEqual(runScale(g, 'EEE TIE THE '), { at: 2, n: 0, bad: false, redo: { 1: 1 } }) // the rest of the bad attempt is ignored
   assert.deepEqual(runScale(g, 'EEEE'), { at: 0, n: 0, bad: true, redo: { 0: 1 } }) // one too many
   assert.equal(runScale(g, 'EEE THE FOX K').at, 3)
+})
+
+test('scales: score is 10 × WPM × accuracy', () => {
+  const text = SCALES.Drill.replaceAll('\n', ' ')
+  const { chars } = timeline(text, 20)
+  const run = { scale: 'Drill' as const, at: 0, secs: chars[chars.length - 1][2] - chars[0][2], redos: 0 }
+  assert.ok(Math.abs(rate(run).wpm - 20) < 1e-9)
+  assert.equal(rate(run).score, 200)
+  assert.equal(rate({ ...run, redos: text.split(' ').length }).score, 100) // every group sent twice
+  assert.equal(rate({ ...run, secs: run.secs * 2 }).score, 100)
 })

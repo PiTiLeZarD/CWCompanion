@@ -1,3 +1,5 @@
+import { timeline } from './morse.ts'
+
 // CW Academy "Daily Morse Code 'Scales'" by Bob Carter WR7Q, Nov 2018. SK is '~' here; the sheet writes it as '*'.
 const FOX = 'THE QUICK BROWN FOX JUMPED OVER THE LAZY DOGS BACK 7 0 3 6 4 5 1 2 8 9'
 export const SCALES = {
@@ -13,6 +15,19 @@ SSSSS TTTTT UUUUU VVVVV WWWWW XXXXX YYYYY ZZZZZ
 ${FOX}
 BENS BEST BENT WIRE/5 BENS BEST BENT WIRE/5 BENS BEST BENT WIRE/5
 ///// ,,,,, ..... ????? ~~~~~ +++++ =====`,
+}
+export type Scale = keyof typeof SCALES
+
+/** A finished scale. at: when it ended (epoch ms). secs: from the first decoded character to the last. redos: slips in total. */
+export type Run = { scale: Scale; at: number; secs: number; redos: number }
+
+/** wpm: the scale's own length over the time you took, so redos and pauses slow it. accuracy: clean groups over attempts. 20 WPM without a slip scores 200. */
+export function rate({ scale, secs, redos }: Run) {
+  const text = SCALES[scale].replaceAll('\n', ' ')
+  const groups = text.split(' ').length
+  const wpm = timeline(text.slice(1), 1).length / secs // the clock starts once the first character is in
+  const accuracy = groups / (groups + redos)
+  return { wpm, accuracy, score: Math.round(10 * wpm * accuracy) }
 }
 
 /**
