@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 
 import { play, setFreq, stopPlayback } from './audio.ts'
 import { OVER_END_MS, trackOvers } from './band.ts'
 import { startKeyer, type KeyerMode } from './keyer.ts'
+import { PickMenu } from './Menu.tsx'
 import { randomText } from './morse.ts'
 import Prosigns from './Prosigns.tsx'
 import Radio from './Radio.tsx'
@@ -9,9 +10,10 @@ import ReadDrill from './ReadDrill.tsx'
 import { score, type Score } from './score.ts'
 
 type Settings = { wpm: number; effWpm: number; freq: number; keyer: KeyerMode }
-type Mode = 'key' | 'scroll' | 'copy' | 'radio'
+type Mode = 'Radio' | 'Keyer' | 'Read & type' | 'Copy by ear'
 
 const DEFAULTS: Settings = { wpm: 20, effWpm: 10, freq: 600, keyer: 'iambicB' }
+const MODES: Mode[] = ['Radio', 'Keyer', 'Read & type', 'Copy by ear']
 const WORDS_PER_DRILL = 10
 const KEYERS: Record<KeyerMode, string> = { iambicB: 'Iambic B', iambicA: 'Iambic A', straight: 'Straight key' }
 
@@ -20,7 +22,7 @@ export default function App() {
     const saved = { ...DEFAULTS, ...JSON.parse(localStorage.getItem('settings') ?? '{}') }
     return saved.keyer === 'iambic' ? { ...saved, keyer: 'iambicB' } : saved // setting saved before modes A/B existed
   })
-  const [mode, setMode] = useState<Mode>('radio')
+  const [mode, setMode] = useState<Mode>('Radio')
   const [typed, setTyped] = useState('')
   const [overs, setOvers] = useState<string[]>([]) // what you sent in the Keyer tab, newest first; here so it survives a tab switch
   const sRef = useRef(s)
@@ -52,7 +54,7 @@ export default function App() {
   const settings = (
     <>
       {num('wpm', 'WPM', 5, 60)}
-      {mode !== 'radio' && num('effWpm', 'Farnsworth WPM', 5, 60)}
+      {mode !== 'Radio' && num('effWpm', 'Farnsworth WPM', 5, 60)}
       {num('freq', 'Tone Hz', 300, 1200)}
       <label>
         Key
@@ -76,24 +78,20 @@ export default function App() {
           <a href="https://ko-fi.com/pitilezard" target="_blank" rel="noreferrer">☕ Buy me a coffee</a>
         </span>
         <nav>
-          {(['key', 'scroll', 'copy', 'radio'] as const).map(m => (
-            <button key={m} className={m === mode ? 'active' : ''} onClick={() => { stopPlayback(); setTyped(''); setMode(m) }}>
-              {{ key: 'Keyer', scroll: 'Read & type', copy: 'Copy by ear', radio: 'Radio' }[m]}
-            </button>
-          ))}
+          <PickMenu label="View" value={mode} options={MODES} onPick={m => { stopPlayback(); setTyped(''); setMode(m) }} />
         </nav>
       </header>
 
-      {mode !== 'radio' && <section className="settings">{settings}</section>}
+      {mode !== 'Radio' && <section className="settings">{settings}</section>}
 
-      {mode === 'radio' ? (
+      {mode === 'Radio' ? (
         <Radio pitch={s.freq} wpm={s.wpm} keyer={KEYERS[s.keyer]}>
           {settings}
         </Radio>
-      ) : mode === 'key' ? (
+      ) : mode === 'Keyer' ? (
         <KeyerPad overs={overs} setOvers={setOvers} />
       ) : (
-        mode === 'scroll' ? (
+        mode === 'Read & type' ? (
           <ReadDrill wpm={s.wpm} typed={typed} setTyped={setTyped} />
         ) : (
           <CopyDrill s={s} typed={typed} setTyped={setTyped} />

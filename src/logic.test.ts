@@ -17,6 +17,7 @@ test('morse: decode round-trips and Farnsworth equals standard at same speed', (
   for (const [c, s] of Object.entries(MORSE)) assert.equal(decode(s), c)
   assert.equal(decode('........'), '*')
   assert.equal(decode('-...-.-'), '#')
+  assert.equal(['---...', '-.-.-.', '.----.', '.-..-.', '-.-.--'].map(decode).join(''), ':;\'"!')
   assert.equal(showProsigns('VK4ALE #'), 'VK4ALE B\u0305K\u0305')
   assert.ok(Math.abs(gapUnitSec(20, 20) - unitSec(20)) < 1e-9)
   assert.ok(gapUnitSec(20, 10) > unitSec(20))
@@ -101,6 +102,8 @@ test('ops: callsigns and what a station copies from your over', async () => {
   assert.equal(parseOver('K1A?').partial, 'K1A')
   for (const t of ['QRZ?', 'AGN?', 'QRZ ?', 'PSE AGN?', 'TU 73 QRZ?']) assert.equal(parseOver(t).partial, undefined, t)
   assert.ok(parseOver('TNX FER QSO 73 ~').bye)
+  const p = parseOver("GM! DE VK2XYZ; NAME: JON, 73!")
+  assert.deepEqual([p.de, p.name, p.bye], ['VK2XYZ', 'JON', true])
   assert.equal(parseOver('UR 5NN').rst, '5NN')
   // a learner's fist: stray undecodable letters and a '?' after a word gap
   assert.equal(parseOver('KE ?').partial, 'KE')

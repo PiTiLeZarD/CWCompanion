@@ -617,8 +617,8 @@ export const handsOver = (over: string) => /(^|\s)(K|BK|KN)$|[(~#+?]$/.test(over
 
 /** What a station copies from your over. */
 export function parseOver(text: string) {
-  // forgive a learner's fist: drop undecodable letters, and a '?' sent after a word gap still belongs to the word
-  const t = text.toUpperCase().replace(/\*/g, '').replace(/\s+\?/g, '?').replace(/\s+/g, ' ').trim()
+  // forgive a learner's fist: drop undecodable letters and punctuation, and a '?' sent after a word gap still belongs to the word
+  const t = text.toUpperCase().replace(/[*.,:;'"!]/g, '').replace(/\s+\?/g, '?').replace(/\s+/g, ' ').trim()
   const words = t.split(' ')
   const calls = words.map(w => w.replace(/\?+$/, '')).filter(isCall)
   const de = /\bDE ([A-Z0-9/]+)/.exec(t)?.[1]
