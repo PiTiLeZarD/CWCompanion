@@ -412,7 +412,7 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
           </Menu>
           <button
             className="softkey"
-            title="Zero-beat the strongest signal inside your filter. With RIT on, your transmit frequency stays put"
+            title="Zero-beat the strongest signal inside your filter, or within 150 Hz. With RIT on, your transmit frequency stays put"
             onClick={() => {
               const f = band.current?.autoTune()
               if (f === undefined) return
@@ -435,7 +435,7 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
           <Menu label="Help" value="?">
             <h2>Tuning</h2>
             <p>Tune with the scroll wheel or ←/→ (Shift = ×10). Click a digit to choose the step ▼.</p>
-            <p>Click the waterfall to jump to a signal, then Auto Tune to land on it. It only reaches as far as your filter: widen it if nothing happens.</p>
+            <p>Click the waterfall to jump to a signal, then Auto Tune to land on it. It reaches as far as your filter, and at least 150 Hz either side: click closer or widen the filter if nothing happens.</p>
             <p>Someone answers off your frequency? Turn RIT on and tune to them: only your receiver moves. Press it again to clear it.</p>
             <h2>Your key</h2>
             <p>

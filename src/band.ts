@@ -63,6 +63,10 @@ export function filterGain(tone: number, center: number, width: number) {
   return db < -80 ? 0 : 10 ** (db / 20)
 }
 
+/** Can Auto Tune reach a signal this far (Hz) from where you listen? Anywhere in the filter, and at least ±150 Hz: a click on the waterfall is only good to ~100 Hz. */
+export const tuneReach = (off: number, pitch: number, width: number) =>
+  Math.abs(off) <= 150 || filterGain(pitch + off, passCenter(pitch, width), width) === 1
+
 type Link = { dbm: number; hops: number; youDbm: number; youSnr: number }
 
 export type Station = Op &
@@ -582,12 +586,11 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
     noiseDbmHz: () => noiseHz,
     /** POTA activators on the band, like the spots page. */
     spots: () => [...activators].map(s => ({ call: s.call, freq: s.freq, park: s.park })),
-    /** AUTO TUNE: the strongest signal keyed in the last 2 s inside your filter's passband and above the noise. */
+    /** AUTO TUNE: the strongest signal within reach, keyed in the last 2 s and above the noise. */
     autoTune() {
       const t = now()
-      const c = passCenter(rx.pitch, rx.width)
       const floor = noiseHz + 10 * Math.log10(rx.width)
-      const heard = stations.filter(s => filterGain(rx.pitch + s.freq - listenHz(), c, rx.width) === 1 && keyedBetween(s, t - 2, t) && s.dbm + qsbDb(s, t) > floor)
+      const heard = stations.filter(s => tuneReach(s.freq - listenHz(), rx.pitch, rx.width) && keyedBetween(s, t - 2, t) && s.dbm + qsbDb(s, t) > floor)
       return heard.sort((a, b) => b.dbm - a.dbm)[0]?.freq
     },
     set(p: Partial<Rx>) {

@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { recentAccuracy, score } from './score.ts'
 import { MORSE, decode, gapUnitSec, showProsigns, timeline, unitSec } from './morse.ts'
-import { filterGain, passCenter, sUnits } from './band.ts'
+import { filterGain, passCenter, sUnits, tuneReach } from './band.ts'
 
 test('score: perfect, missing, wrong, extra', () => {
   assert.equal(score('cq de', 'CQ  DE ').accuracy, 1)
@@ -39,10 +39,14 @@ test('receiver: S-units and filter', () => {
   assert.equal(sUnits(-140), 'S0')
   const c = passCenter(600, 500)
   assert.equal(filterGain(600, c, 500), 1)
-  assert.ok(filterGain(850, c, 500) === 1 && filterGain(851, c, 500) < 1) // passband edge: as far as Auto Tune reaches
+  assert.ok(filterGain(850, c, 500) === 1 && filterGain(851, c, 500) < 1) // passband edge
   assert.ok(filterGain(1100, c, 500) < 0.01) // 500 Hz off in a 500 Hz filter: inaudible
   assert.equal(filterGain(50, c, 500), 0)
   assert.equal(passCenter(600, 2400), 1500)
+  // Auto Tune: a click 80 Hz off must still land with the 50 Hz filter, on either side; a wide filter reaches to its edge
+  assert.ok(filterGain(480, passCenter(400, 50), 50) < 0.01)
+  assert.ok(tuneReach(80, 400, 50) && tuneReach(-80, 400, 50) && !tuneReach(160, 400, 50))
+  assert.ok(tuneReach(250, 600, 500) && !tuneReach(251, 600, 500))
 })
 
 test('geo: grid squares and distances', async () => {
