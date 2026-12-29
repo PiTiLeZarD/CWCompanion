@@ -7,13 +7,14 @@ import { randomText } from './morse.ts'
 import Prosigns from './Prosigns.tsx'
 import Radio from './Radio.tsx'
 import ReadDrill from './ReadDrill.tsx'
+import ScaleDrill from './ScaleDrill.tsx'
 import { score, type Score } from './score.ts'
 
 type Settings = { wpm: number; effWpm: number; freq: number; keyer: KeyerMode }
-type Mode = 'Radio' | 'Keyer' | 'Read & type' | 'Copy by ear'
+type Mode = 'Radio' | 'Keyer' | 'Scales' | 'Read & type' | 'Copy by ear'
 
 const DEFAULTS: Settings = { wpm: 20, effWpm: 10, freq: 600, keyer: 'iambicB' }
-const MODES: Mode[] = ['Radio', 'Keyer', 'Read & type', 'Copy by ear']
+const MODES: Mode[] = ['Radio', 'Keyer', 'Scales', 'Read & type', 'Copy by ear']
 const WORDS_PER_DRILL = 10
 const KEYERS: Record<KeyerMode, string> = { iambicB: 'Iambic B', iambicA: 'Iambic A', straight: 'Straight key' }
 
@@ -90,6 +91,8 @@ export default function App() {
         </Radio>
       ) : mode === 'Keyer' ? (
         <KeyerPad overs={overs} setOvers={setOvers} />
+      ) : mode === 'Scales' ? (
+        <ScaleDrill typed={typed} setTyped={setTyped} />
       ) : (
         mode === 'Read & type' ? (
           <ReadDrill wpm={s.wpm} typed={typed} setTyped={setTyped} />

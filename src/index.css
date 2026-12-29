@@ -28,6 +28,16 @@ textarea { width: 100%; box-sizing: border-box; padding: 0.5rem; margin-bottom: 
 .track .strip { display: inline-block; will-change: transform; }
 .track .ok { color: #4cc38a; }
 .track .bad { color: #e5484d; text-decoration: underline; }
+.sheet { font-family: var(--mono); font-size: 1.3rem; margin-top: 0.75rem; }
+.sheet p { display: flex; flex-wrap: wrap; gap: 1.2rem 1rem; margin: 0 0 1.2rem; }
+.sheet p > span { position: relative; }
+/* sits in the row gap, so nothing moves when a square appears; two rows fit, hover gives the count beyond that */
+.sheet .redos { position: absolute; top: calc(100% + 8px); left: 0; width: 100%; min-width: 26px; max-height: 12px; overflow: hidden; display: flex; flex-wrap: wrap; gap: 2px; }
+.sheet .redos i { width: 5px; height: 5px; background: light-dark(#d98e00, #ffb547); }
+.sheet [aria-current] { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
+.sheet .ok { color: #4cc38a; }
+.sheet .bad { color: #e5484d; text-decoration: underline; }
+.sheet span + span > .prosign { margin-left: 0.2em; }
 .live { display: flex; gap: 0.5rem 1.5rem; flex-wrap: wrap; align-items: baseline; margin-top: 1rem; }
 .live b { font-size: 1.6rem; font-variant-numeric: tabular-nums; }
 .results { margin-top: 1rem; }

@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { recentAccuracy, score } from './score.ts'
 import { MORSE, decode, gapUnitSec, showProsigns, timeline, unitSec } from './morse.ts'
+import { runScale, SCALES } from './scales.ts'
 import { filterGain, passCenter, sUnits, tuneReach } from './band.ts'
 
 test('score: perfect, missing, wrong, extra', () => {
@@ -396,4 +397,14 @@ test('overs: split on a handover or a long pause, without a leading space', asyn
   stop()
   t.mock.timers.tick(5000)
   assert.equal(done.length, 2)
+})
+
+test('scales: a slip sends you back to the start of the group', () => {
+  for (const c of Object.values(SCALES).join('')) assert.ok(c === ' ' || c === '\n' || MORSE[c], c)
+  const g = ['EEE', 'THE', 'FOX']
+  assert.deepEqual(runScale(g, 'EE E THE F'), { at: 2, n: 1, bad: false, redo: {} }) // slow letters are fine
+  assert.deepEqual(runScale(g, 'EEE TI'), { at: 1, n: 0, bad: true, redo: { 1: 1 } })
+  assert.deepEqual(runScale(g, 'EEE TIE THE '), { at: 2, n: 0, bad: false, redo: { 1: 1 } }) // the rest of the bad attempt is ignored
+  assert.deepEqual(runScale(g, 'EEEE'), { at: 0, n: 0, bad: true, redo: { 0: 1 } }) // one too many
+  assert.equal(runScale(g, 'EEE THE FOX K').at, 3)
 })
