@@ -17,7 +17,7 @@ export function Menu({ label, value, children }: { label: string; value: ReactNo
 }
 
 /** A soft key whose panel picks one of a few values, then closes. */
-export function PickMenu<T extends string | number>({ label, value, options, unit = '', onPick }: { label: string; value: T; options: T[]; unit?: string; onPick: (v: T) => void }) {
+export function PickMenu<T extends string | number>({ label, value, options, unit = '', onPick, children }: { label: string; value: T; options: T[]; unit?: string; onPick: (v: T) => void; children?: ReactNode }) {
   return (
     <Menu label={label} value={value + unit}>
       {options.map(o => (
@@ -32,6 +32,7 @@ export function PickMenu<T extends string | number>({ label, value, options, uni
           {o + unit}
         </button>
       ))}
+      {children}
     </Menu>
   )
 }

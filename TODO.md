@@ -33,6 +33,7 @@ One fixed population, about 3 million ops worldwide, each with their own behavio
 
 ## Radio: smaller items
 
+- [ ] More rig styles: KX3, G90, TS-590, another Yaesu (`RIGS` in `src/Radio.tsx`, looks in `src/index.css`).
 - [ ] Stations drifting or QSYing mid-session.
 - [ ] Export the QSO log as ADIF.
 - [ ] Optional: stations grumble `PSE SPACING` when they had to piece your over together.

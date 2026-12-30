@@ -2,6 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { recentAccuracy, score } from './score.ts'
 import { MORSE, decode, gapUnitSec, showProsigns, timeline, unitSec } from './morse.ts'
+import { RIGS } from './rigs.ts'
 import { rate, runScale, SCALES } from './scales.ts'
 import { filterGain, passCenter, sUnits, tuneReach } from './band.ts'
 
@@ -460,4 +461,16 @@ test('overs: contest pace needs no K', async t => {
   t.mock.timers.tick(2500)
   stop()
   assert.deepEqual(done, ['VK4ALE'])
+})
+
+test('rig meters: every scale starts at 0, only goes up, and stays on the meter', () => {
+  for (const [name, { sPos, poPos }] of Object.entries(RIGS)) {
+    assert.equal(sPos(-140), 0, name)
+    for (let dbm = -140; dbm < 20; dbm++) assert.ok(sPos(dbm) <= sPos(dbm + 1) && sPos(dbm + 1) <= 1, `${name} ${dbm} dBm`)
+    for (const [a, b] of [[1, 5], [5, 20], [20, 100], [100, 500]]) assert.ok(poPos(a) >= 0 && poPos(a) <= poPos(b) && poPos(b) <= 1, `${name} ${b} W`)
+  }
+  // on the marks printed on the scale, in dots
+  assert.equal(RIGS['IC-7100'].sPos(-73) * 120, 63)
+  assert.equal(RIGS['FT-891'].sPos(-73) * 99, 51)
+  assert.equal(RIGS['FT-891'].sPos(-121) * 99, 3)
 })

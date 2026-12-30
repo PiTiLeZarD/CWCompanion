@@ -85,13 +85,13 @@ nav .menu > button { flex: none; }
 .smeter .scale span:not([style]) { transform: none; }
 .meter-track { grid-column: 1; height: 10px; background: #26313d; border-radius: 3px; overflow: hidden; container-type: inline-size; }
 /* red above S9: S9 sits at 54/94 of the scale */
-.smeter .bar { height: 100%; width: 0; background: linear-gradient(90deg, #4cc38a 0 57.4%, #e5484d 57.4%) 0 0 / 100cqw 100%; }
+.smeter .bar { height: 100%; width: calc(var(--level, 0) * 100%); background: linear-gradient(90deg, #4cc38a 0 57.4%, #e5484d 57.4%) 0 0 / 100cqw 100%; }
 .smeter .bar.po { background: #ffb547; }
 .smeter .reading { grid-column: 2; grid-row: 1 / span 3; align-self: center; font-size: 1.1rem; min-width: 4.5rem; }
 .waterfall { position: relative; margin-top: 0.75rem; cursor: crosshair; line-height: 0; }
 .waterfall canvas { width: 100%; height: 160px; image-rendering: pixelated; }
 /* one grid line per 10 dB: the trace is 45 dB high, like the waterfall's colours */
-.waterfall .scope { height: 80px; image-rendering: auto; background: repeating-linear-gradient(0deg, #ffffff1c 0 1px, #000 1px 22.2%); }
+.waterfall .scope { color: #5dff7a; --fill: #0000; height: 80px; image-rendering: auto; background: repeating-linear-gradient(0deg, #ffffff1c 0 1px, #000 1px 22.2%); }
 .waterfall .pass { position: absolute; top: 0; bottom: 0; background: #ffffff22; border-inline: 1px solid #ffffff55; pointer-events: none; }
 .waterfall .vfo { position: absolute; top: 0; bottom: 0; width: 1px; background: #ffb547; pointer-events: none; }
 .ticks { position: relative; height: 1.2em; font-family: var(--mono); font-size: 0.7rem; opacity: 0.7; }
@@ -105,7 +105,7 @@ nav .menu > button { flex: none; }
 .station-cfg .softkey { flex: none; }
 .solar { font-size: 0.85rem; opacity: 0.8; }
 .tx { font-family: var(--mono); font-size: 0.95rem; padding: 0 0.25rem; color: #e8f0f899; overflow: hidden; white-space: nowrap; }
-.ticks + .tx { margin-top: 0.4rem; padding-top: 0.4rem; border-top: 1px solid #26313d; }
+.ticks + .tx, .lcd:not(:has(.rx)) + .tx { margin-top: 0.4rem; padding-top: 0.4rem; border-top: 1px solid #26313d; }
 .tx span { color: #ffb547; }
 /* Once the line is full, the oldest text scrolls off the left. Auto margin left-aligns short text; it collapses to 0 on overflow, so flex-end wins. */
 .tx { display: flex; gap: 1ch; }
@@ -133,3 +133,113 @@ nav .menu > button { flex: none; }
 header .links { display: flex; gap: 1rem; font-size: 0.85rem; margin-right: auto; }
 header .links a { color: inherit; opacity: 0.7; }
 header .links a:hover { opacity: 1; }
+
+/* Rig styles: same controls, laid out and coloured like the real thing. Keys go under the display. */
+:is(.ic7300, .mono) { display: flex; flex-direction: column; gap: 0.75rem; }
+:is(.ic7300, .mono) .softkeys { order: 1; }
+:is(.ic7300, .mono) > .tx { order: 2; margin: 0; padding-top: 0; border: none; }
+.mono .lcd :is(.freq, .tx, .tx span) { color: inherit; }
+.mono .freq button.active::before { color: inherit; }
+.mono .unit { display: none; }
+.mono .lcd .tx { margin: 0; padding: 0; border: none; }
+
+.ic7300 { background: #18191b; }
+.ic7300 .lcd { padding: 0.25rem 0.75rem 0.5rem; background: #000; border: 1px solid #3a3d42; border-radius: 4px; }
+.ic7300 .face { flex-direction: row-reverse; }
+.ic7300 .display { font-family: system-ui, sans-serif; }
+.ic7300 .display .freq { white-space: nowrap; font-size: min(3.2rem, 12vw); font-weight: 600; line-height: 1.2; letter-spacing: 0; color: #fff; }
+.ic7300 .meter-track { background: #1b2733; border-radius: 0; mask: repeating-linear-gradient(90deg, #000 0 4px, #0000 0 6px); }
+.ic7300 .smeter .bar:not(.po) { background-image: linear-gradient(90deg, #6fc8ff 0 57.4%, #ff4438 57.4%); }
+.ic7300 .smeter .bar.po { background: #fff; }
+.ic7300 .waterfall .scope { color: #a5e3ff; --fill: #2b8fd8aa; }
+.ic7300 .softkey:not(.on) { background: linear-gradient(#4a4e55, #24262a); border-color: #000; }
+.ic7300 .menu { position-area: top span-right; margin: 0 0 0.3rem; } /* the keys sit low on the page: more room above */
+
+.kx2 { background: #2b2c2e; }
+.kx2 .lcd { padding: 0.75rem 1rem; background: radial-gradient(#ffc02e, #f0a015); color: #1c1200; border: 6px solid #111; border-radius: 4px; }
+.kx2 .face { flex-direction: row-reverse; padding: 0; }
+.kx2 .display .freq { white-space: nowrap; font: 700 min(3.6rem, 13vw)/1 system-ui, sans-serif; letter-spacing: 0; padding-top: 0.9rem; }
+.kx2 .freq svg { height: 0.95em; margin-right: 0.08em; vertical-align: baseline; fill: none; stroke: currentColor; stroke-width: 1.7; transform: skewX(-5deg); }
+.kx2 .freq button.active::before { top: -1rem; }
+.kx2 .smeter { font-weight: 700; }
+.kx2 .smeter .scale { opacity: 1; }
+.kx2 .meter-track { background: #1c120014; border-radius: 0; mask: repeating-linear-gradient(90deg, #000 0 5px, #0000 0 7px); }
+.kx2 .smeter .bar { background: #1c1200; }
+.kx2 .lcd .tx { min-height: 1.5em; font-size: 1.5rem; font-weight: 700; }
+.kx2 .softkey:not(.on) { background: #55585c; border-color: #111; color: #ffe14a; }
+:is(.ic7300, .kx2) .softkey { border-radius: 3px; }
+.kx2 .softkey small { color: #fff; opacity: 1; }
+
+/* Dot-matrix screens: everything is measured in LCD dots of --px. Fonts are drawn by scripts/fonts.py; each is as many dots high as its font size here. */
+@font-face { font-family: 'LCD dots'; src: url('./fonts/lcd-dots.woff2'); }
+@font-face { font-family: 'LCD pixels'; src: url('./fonts/lcd-pixels.woff2'); }
+@font-face { font-family: 'LCD tiny'; src: url('./fonts/lcd-tiny.woff2'); }
+@font-face { font-family: 'IC-7100 digits'; src: url('./fonts/ic7100.woff2'); }
+@font-face { font-family: 'FT-891 digits'; src: url('./fonts/ft891.woff2'); }
+:is(.ic7100, .ft891) .lcd { align-self: center; box-sizing: content-box; border: 6px solid #000; border-radius: 6px; background: var(--glass); color: var(--ink); font: calc(8 * var(--px))/1 'LCD pixels', var(--mono); white-space: pre; }
+:is(.ic7100, .ft891) .lcd :is(.tx, .tx span) { font: inherit; }
+:is(.ic7100, .ft891) .lcd .tx { flex: 1; min-width: 0; padding-top: calc(2 * var(--px)); line-height: calc(8 * var(--px)); }
+:is(.ic7100, .ft891) .lcd .prosign { text-decoration-thickness: var(--px); }
+:is(.ic7100, .ft891) .lcd b { font-weight: 400; background: var(--ink); color: var(--glass); }
+:is(.ic7100, .ft891) .line { display: flex; }
+:is(.ic7100, .ft891) .end { margin-left: auto; }
+:is(.ic7100, .ft891) .big { display: flex; justify-content: flex-end; }
+:is(.ic7100, .ft891) .meter .bar { height: 100%; background: currentColor; }
+
+.ic7100 { background: #1d1e20; }
+.ic7100 .lcd { --px: min(2.5px, (100vw - 5.5rem) / 240); --glass: #dbe0f0; --ink: #2c2a5a; width: calc(228 * var(--px)); padding: calc(4 * var(--px)) calc(6 * var(--px)); }
+.ic7100 .icons { align-items: center; gap: calc(6 * var(--px)); height: calc(17 * var(--px)); }
+.ic7100 .icons > span { padding-top: calc(1 * var(--px)); }
+.ic7100 .icons .tx-icon { padding: calc(2 * var(--px)) calc(3 * var(--px)) calc(1 * var(--px)) calc(4 * var(--px)); border: var(--px) solid; margin-right: calc(4 * var(--px)); }
+.ic7100 .icons .box { min-width: calc(28 * var(--px)); padding: calc(3 * var(--px)) calc(2 * var(--px)) calc(2 * var(--px)); border: calc(2 * var(--px)) solid; border-radius: calc(4 * var(--px)); text-align: center; }
+.ic7100 .icons .box:nth-of-type(2) { min-width: calc(40 * var(--px)); }
+.ic7100 .passband { height: calc(16 * var(--px)); fill: none; stroke: currentColor; }
+.ic7100 .icons .passband { height: calc(12 * var(--px)); }
+.ic7100 .big { padding: calc(6 * var(--px)) 0 calc(4 * var(--px)); font: calc(29 * var(--px))/1 'IC-7100 digits'; }
+.ic7100 .big button { line-height: 1; }
+/* the quick-tuning mark over the digit you're turning */
+.ic7100 .freq button.active::before { top: calc(-7 * var(--px)); right: calc(3 * var(--px)); font: calc(8 * var(--px))/1 'LCD pixels'; }
+.ic7100 .meter + .end { padding-top: calc(4 * var(--px)); }
+.ic7100 .agc { margin-left: calc(82 * var(--px)); }
+.ic7100 .meter { display: grid; grid-template-columns: calc(15 * var(--px)) auto; margin: calc(3 * var(--px)) 0; }
+.ic7100 .meter .dots { grid-column: 2; width: calc(120 * var(--px)); height: calc(8 * var(--px)); margin: calc(1 * var(--px)) 0 calc(2 * var(--px));
+  /* fine lines up to S9, blocks above */
+  mask: repeating-linear-gradient(90deg, #000 0 var(--px), #0000 0 calc(2 * var(--px))) 0 0 / calc(64 * var(--px)) 100% no-repeat, repeating-linear-gradient(90deg, #000 0 calc(6 * var(--px)), #0000 0 calc(8 * var(--px))) calc(64 * var(--px)) 0 / calc(56 * var(--px)) 100% no-repeat; }
+.ic7100 .meter .bar { width: calc(round(var(--level, 0) * 60, 1) * 2 * var(--px)); }
+.ic7100 .filter { align-items: center; gap: calc(28 * var(--px)); padding-top: calc(3 * var(--px)); border-top: var(--px) solid; line-height: calc(10 * var(--px)); }
+.ic7100 .filter b { display: inline-block; width: calc(24 * var(--px)); padding: calc(1 * var(--px)) 0 0 calc(2 * var(--px)); box-sizing: border-box; line-height: calc(8 * var(--px)); clip-path: polygon(0 0, 85% 0, 100% 50%, 85% 100%, 0 100%); }
+.ic7100 .softkey:not(.on) { background: linear-gradient(#36383c, #1a1b1d); border-color: #000; }
+
+.ft891 { background: #141416; }
+.ft891 .lcd { --px: min(4px, (100vw - 5.5rem) / 157); --glass: #bcc8ec; --ink: #28348c; display: grid; grid-template-columns: calc(21 * var(--px)) calc(101 * var(--px)) calc(21 * var(--px)); gap: calc(2 * var(--px)) calc(2 * var(--px)); padding: calc(3 * var(--px)) calc(5 * var(--px)) calc(2 * var(--px)); border-radius: 14px; }
+.ft891 .lcd b { padding: calc(1 * var(--px)) 0 0 calc(1 * var(--px)); text-align: center; }
+.ft891 :is(.vfo-a, .flags) { display: flex; flex-direction: column; gap: calc(1 * var(--px)); text-align: center; }
+.ft891 .big { font: calc(17 * var(--px))/1 'FT-891 digits'; }
+.ft891 .big button { line-height: 1; }
+/* underlined, as this rig has no mark of its own */
+.ft891 .freq button.active::before { content: ''; inset: auto calc(1 * var(--px)) calc(-2 * var(--px)) 0; height: var(--px); background: currentColor; }
+.ft891 .reads { align-self: start; height: calc(8 * var(--px)); margin-top: calc(1 * var(--px)); }
+.ft891 .reads::before { content: 'S'; }
+.ft891 .lcd:has(.bar.po) .reads::before { content: 'PO'; }
+.ft891 .meter { grid-column: 2 / 4; padding-top: calc(1 * var(--px)); font: calc(6 * var(--px))/1 'LCD tiny'; }
+.ft891 .meter .dots { width: calc(99 * var(--px)); height: calc(4 * var(--px)); mask: repeating-linear-gradient(90deg, #000 0 calc(2 * var(--px)), #0000 0 calc(3 * var(--px))); }
+.ft891 .meter .bar { width: calc(round(var(--level, 0) * 33, 1) * 3 * var(--px)); }
+.ft891 .line { grid-column: 1 / 4; gap: calc(4 * var(--px)); min-height: calc(10 * var(--px)); align-items: end; }
+.ft891 .keys { justify-content: flex-end; gap: calc(3 * var(--px)); }
+.ft891 .keys span { min-width: calc(31 * var(--px)); padding: calc(1 * var(--px)) 0 0 calc(1 * var(--px)); border: var(--px) solid; border-bottom: none; text-align: center; }
+.ft891 .keys .on { background: var(--ink); color: var(--glass); border-color: var(--ink); }
+.ft891 .softkey:not(.on) { background: linear-gradient(#2c2c30, #0c0c0e); border-color: #4a4a50; }
+
+/* two rows of 16 characters, each in its own cell */
+.qmx { background: #131313; }
+.qmx .lcd { --row: 1.25em; --glass: #b9d532; align-self: center; box-sizing: content-box; width: 16ch; height: calc(2 * var(--row)); padding: 0.75rem 1rem; border: 8px solid #000; border-radius: 4px; color: #1b2300; font: min(2.5rem, (100vw - 8rem) / 12.2)/1.25 'LCD dots', var(--mono);
+  background: repeating-linear-gradient(90deg, #0000 0 calc(1ch * 5 / 6), var(--glass) 0 1ch) content-box, repeating-linear-gradient(var(--glass) 0 0.125em, #0000 0 1.125em, var(--glass) 0 var(--row)) content-box, linear-gradient(#a9c528, #a9c528) content-box, var(--glass); }
+.qmx .face { flex-wrap: nowrap; gap: 0; padding: 0; justify-content: space-between; }
+.qmx .display .freq { font-size: inherit; letter-spacing: 0; }
+.qmx .freq button.active::before { content: ''; font-size: 1em; inset: auto calc(1ch / 6) 0.125em 0; height: 0.11em; background: currentColor; }
+.qmx :is(.scale, .meter-track) { display: none; }
+.qmx .smeter { display: block; flex: none; min-width: 0; font-size: inherit; }
+.qmx .smeter .reading { font-size: inherit; min-width: 0; }
+.qmx .lcd :is(.tx, .smeter, .display) { font: inherit; }
+.qmx .softkey:not(.on) { background: #1e1e1e; border-color: #777; }
+.qmx .softkey { border-radius: 99px; padding-inline: 1.1rem; }

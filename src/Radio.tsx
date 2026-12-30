@@ -1,6 +1,7 @@
-import { memo, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { now } from './audio.ts'
 import { OVER_END_MS, passCenter, sUnits, startBand, trackOvers, type Band, type QsoLog, type World } from './band.ts'
+import { Ft891, Ic7100 } from './Faces.tsx'
 import type { Friend } from './friends.ts'
 import { checkQso, type Check, type LogFields, type Qso } from './ops.ts'
 import { gridToLatLon, latLonToGrid } from './geo.ts'
@@ -8,13 +9,14 @@ import { keyerBus } from './keyer.ts'
 import { Menu, PickMenu } from './Menu.tsx'
 import Prosigns from './Prosigns.tsx'
 import { BANDS, cwtRange, DEFAULT_SOLAR, fetchSolar, type BandPlan } from './propagation.ts'
+import { RIGS } from './rigs.ts'
 import { traceText } from './trace.ts'
 
 const WF_W = 600 // canvas px across the band: under the page width, so scaling never drops a signal's column
 const WF_H = 160
 const SCOPE_H = 160 // drawn at twice its CSS height, and twice WF_W across, for a sharp line
 const ROW_SEC = 0.04 // one waterfall row every 40 ms
-const STEP_AT: Record<number, number> = { 1: 10, 2: 100, 4: 1000 } // tuning step of each digit of 7.012.34, counted from the right
+const STEP_AT: Record<number, number> = { 1: 10, 2: 100, 3: 500, 4: 1000 } // tuning step of each character of 7.012.34, counted from the right; the dot is 500 Hz, as on the QMX
 const FILTERS = [50, 100, 200, 300, 400, 500]
 const POWERS = [1, 5, 10, 20, 50, 100, 500]
 const RIT_MAX = 500 // Hz either side
@@ -31,12 +33,21 @@ const fmt = (f: number) => {
   const khz = f / 1000
   return `${Math.floor(khz / 1000)}.${(khz % 1000).toFixed(2).padStart(6, '0')}`
 }
-const meterPos = (dbm: number) => Math.min(1, Math.max(0, (dbm + 127) / 94)) // S0 .. S9+40
-const poPos = (w: number) => Math.log10(w * 10) / Math.log10(5000) // 0.1 .. 500 W, log so QRP still moves the needle
 const clampRit = (hz: number) => Math.min(RIT_MAX, Math.max(-RIT_MAX, hz))
 const clampVfo = (p: BandPlan, f: number) => Math.min(p.hi, Math.max(p.lo, Math.round(f / 10) * 10))
 const signed = (hz: number) => `${hz > 0 ? '+' : ''}${hz} Hz`
 const load = <T,>(key: string, fallback: T): T => ({ ...fallback, ...JSON.parse(localStorage.getItem(key) ?? '{}') })
+
+// seven-segment digits: segments a to g (top, clockwise, then the middle), and which are lit for 0 to 9, a in the lowest bit
+const SEGMENTS = ['M2 1H8', 'M9 2V8', 'M9 10V16', 'M2 17H8', 'M1 10V16', 'M1 2V8', 'M2 9H8']
+const LIT = [0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f]
+const Segments = ({ digit }: { digit: number }) => (
+  <svg viewBox="0 0 10 18" aria-hidden>
+    {SEGMENTS.map((d, i) => (
+      <path key={d} d={d} opacity={(LIT[digit] >> i) & 1 ? 1 : 0.06} />
+    ))}
+  </svg>
+)
 
 type LogEntry = QsoLog & { check?: Check; truth?: Qso; myPark?: string; myCall: string }
 
@@ -113,7 +124,9 @@ const LogTable = memo(function LogTable({ log, setLog }: { log: LogEntry[]; setL
 
 /** `children`: the keyer's settings, shown in the CW menu with QSK and the decoder. */
 export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; wpm: number; keyer: string; children: ReactNode }) {
-  const [cfg, setCfg] = useState(() => load('radio', { band: '40m', grid: '', watts: 5, width: 500, step: 10, decoder: false, park: '', call: '', qskMs: 700 }))
+  const [cfg, setCfg] = useState(() => load('radio', { band: '40m', grid: '', watts: 5, width: 500, step: 10, decoder: false, park: '', call: '', qskMs: 700, rig: 'Standard' }))
+  const rigName = cfg.rig in RIGS ? cfg.rig : 'Standard'
+  const rig = RIGS[rigName]
   const plan = BANDS.find(b => b.name === cfg.band) ?? BANDS[2]
   const [vfo, setVfo] = useState(() => clampVfo(plan, plan.lo + (plan.hi - plan.lo) * 0.3))
   const [rit, setRit] = useState<number | null>(null) // null: off
@@ -150,11 +163,11 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
   const scope = useRef<HTMLCanvasElement>(null)
   const meterBar = useRef<HTMLDivElement>(null)
   const meterText = useRef<HTMLSpanElement>(null)
-  const live = useRef({ step, plan, rit, decoder: cfg.decoder, inCwt })
+  const live = useRef({ step, plan, rit, decoder: cfg.decoder, inCwt, rig })
   const vfoMemory = useRef<Record<string, number>>({})
 
   useEffect(() => {
-    live.current = { step, plan, rit, decoder: cfg.decoder, inCwt }
+    live.current = { step, plan, rit, decoder: cfg.decoder, inCwt, rig }
     world.current.watts = cfg.watts
     world.current.solar = solar
     localStorage.setItem('radio', JSON.stringify({ ...cfg, width, step }))
@@ -190,7 +203,7 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
     const row = g.createImageData(WF_W, 1)
     const pow = new Float64Array(WF_W)
     const sg = scope.current!.getContext('2d')!
-    sg.strokeStyle = '#5dff7a'
+    const css = getComputedStyle(scope.current!) // live: follows the rig without restarting the band
     sg.lineWidth = 2
     const trace = new Float64Array(WF_W) // 0..255, smoothed over time
     g.fillStyle = '#000008'
@@ -209,10 +222,10 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
       // while you send, the same bar reads power out, and sags between key-downs
       const watts = b.txWatts()
       const sending = watts !== undefined
-      po = Math.max(watts ? poPos(watts) : 0, po - 1.2 * dt)
+      po = Math.max(watts ? live.current.rig.poPos(watts) : 0, po - 1.2 * dt)
       meterBar.current!.classList.toggle('po', sending)
-      meterBar.current!.style.width = `${(sending ? po : meterPos(shown)) * 100}%`
-      meterText.current!.textContent = sending ? `${world.current.watts} W` : sUnits(shown)
+      meterBar.current!.style.setProperty('--level', `${sending ? po : live.current.rig.sPos(shown)}`)
+      if (meterText.current) meterText.current.textContent = sending ? `${world.current.watts} W` : sUnits(shown)
 
       const t = now()
       if (t - lastRow < ROW_SEC) return
@@ -229,7 +242,12 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
       sg.clearRect(0, 0, WF_W * 2, SCOPE_H)
       sg.beginPath()
       for (let x = 0; x < WF_W; x++) sg.lineTo(x * 2 + 1, (1 - trace[x] / 255) * (SCOPE_H - 2) + 1)
+      sg.strokeStyle = css.color
       sg.stroke()
+      sg.lineTo(WF_W * 2, SCOPE_H)
+      sg.lineTo(0, SCOPE_H)
+      sg.fillStyle = css.getPropertyValue('--fill')
+      sg.fill()
       g.drawImage(g.canvas, 0, 1)
       g.putImageData(row, 0, 0)
       lastRow = t
@@ -325,8 +343,32 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
   // where the passband sits on the band, relative to the VFO
   const passLo = vfo + (rit ?? 0) + passCenter(pitch, width) - width / 2 - pitch
 
+  const freq = (
+    <span className="freq" role="group" aria-label={`${fmt(vfo)} MHz`}>
+      {[...fmt(vfo)].map((c, i, all) => {
+        const hz = STEP_AT[all.length - i]
+        const shown = rigName === 'KX2' && c !== '.' ? <Segments digit={+c} /> : c
+        if (!hz) return <Fragment key={i}>{shown}</Fragment>
+        const name = `Tune in ${hz < 1000 ? `${hz} Hz` : `${hz / 1000} kHz`} steps`
+        return (
+          <button key={hz} className={hz === step ? 'active' : ''} aria-pressed={hz === step} aria-label={name} title={name} onClick={() => setStep(hz)}>
+            {shown}
+          </button>
+        )
+      })}
+    </span>
+  )
+  const rx = cfg.decoder && (
+    <div className="tx rx">
+      {rig.scope && 'RX '}
+      <span><span>{rxText ? <Prosigns text={rxText} /> : '…'}</span></span>
+    </div>
+  )
+  const Face = { 'IC-7100': Ic7100, 'FT-891': Ft891 }[rigName] // the others share the plain layout below
+
   return (
-    <section className="radio">
+    // a mouse click (detail > 0) lets go of the button, or its focus ring shows up once you tune with the arrows
+    <section className="radio" onClick={e => { if (e.detail) (e.target as Element).closest('button')?.blur() }}>
       <div className="station-cfg">
         <label title="Checks your log: a QSO where they copied your call wrong isn't valid">
           My call
@@ -385,6 +427,9 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
             ))}
           </div>
         </Menu>
+        <PickMenu label="Rig style" value={rigName} options={Object.keys(RIGS)} onPick={rig => setCfg({ ...cfg, rig })}>
+          <p>Only Standard and IC-7300 have a waterfall. On the others you find stations by ear.</p>
+        </PickMenu>
         <span className="solar">
           SFI {solar.sfi} · K {solar.k} ({solar.source}) · {utc.toISOString().slice(11, 16)} UTC
           {cwt && ` · CWT on now, ${cwt.map(f => (f / 1000).toFixed(0)).join('–')} kHz`}
@@ -392,11 +437,11 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
         </span>
       </div>
 
-      <div className="screen" ref={tuner}>
+      <div className={`screen ${rig.css}`} ref={tuner}>
         <div className="softkeys">
-          <PickMenu label="CW band" value={plan.name} options={BANDS.map(b => b.name)} onPick={n => switchBand(BANDS.find(b => b.name === n)!)} />
-          <PickMenu label="Filter" value={width} options={FILTERS} unit=" Hz" onPick={setWidth} />
-          <PickMenu label="Power" value={cfg.watts} options={POWERS} unit=" W" onPick={watts => setCfg({ ...cfg, watts })} />
+          <PickMenu label={rig.band} value={plan.name} options={BANDS.map(b => b.name)} onPick={n => switchBand(BANDS.find(b => b.name === n)!)} />
+          <PickMenu label={rig.filter} value={width} options={FILTERS} unit=" Hz" onPick={setWidth} />
+          <PickMenu label={rig.power} value={cfg.watts} options={POWERS} unit=" W" onPick={watts => setCfg({ ...cfg, watts })} />
           <Menu label={`${keyer} · ${qsk}`} value={`${wpm} WPM · ${pitch} Hz`}>
             <div className="settings">
               {children}
@@ -410,12 +455,12 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
               RX decoder {cfg.decoder ? 'on' : 'off'}
             </button>
           </Menu>
-          <Menu label="AF" value={`${Math.round((af / 3) * 100)}%`}>
+          <Menu label={rig.af} value={`${Math.round((af / 3) * 100)}%`}>
             <input type="range" min={0} max={3} step={0.05} value={af} aria-label="AF gain" onChange={e => setAf(+e.target.value)} />
           </Menu>
           <button
             className="softkey"
-            title="Zero-beat the strongest signal inside your filter, or within 150 Hz. With RIT on, your transmit frequency stays put"
+            title={`Zero-beat the strongest signal inside your filter, or within 150 Hz. With ${rig.rit} on, your transmit frequency stays put`}
             onClick={() => {
               const f = band.current?.autoTune()
               if (f === undefined) return
@@ -423,8 +468,8 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
               else setRit(clampRit(f - vfo))
             }}
           >
-            <small>Auto</small>
-            Tune
+            <small>{rig.tune[0]}</small>
+            {rig.tune[1]}
           </button>
           <button
             className={`softkey ${rit === null ? '' : 'on'}`}
@@ -432,14 +477,17 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
             title="Listen off your transmit frequency. While it's on, tuning moves only the receiver"
             onClick={() => setRit(rit === null ? 0 : null)}
           >
-            <small>RIT</small>
+            <small>{rig.rit}</small>
             {rit === null ? 'Off' : signed(rit)}
           </button>
           <Menu label="Help" value="?">
             <h2>Tuning</h2>
-            <p>Tune with the scroll wheel or ←/→ (Shift = ×10). Click a digit to choose the step ▼.</p>
-            <p>Click the waterfall to jump to a signal, then Auto Tune to land on it. It reaches as far as your filter, and at least 150 Hz either side: click closer or widen the filter if nothing happens.</p>
-            <p>Someone answers off your frequency? Turn RIT on and tune to them: only your receiver moves. Press it again to clear it.</p>
+            <p>Tune with the scroll wheel or ←/→ (Shift = ×10). Click a digit to choose the step, or the dot before the last two for 500 Hz; it stays marked.</p>
+            <p>
+              {rig.scope ? 'Click the waterfall to jump to a signal' : 'This rig has no waterfall: tune slowly until you hear someone'}, then {rig.tune.join(' ')} to land on it. It
+              reaches as far as your filter, and at least 150 Hz either side: {rig.scope ? 'click' : 'tune'} closer or widen the filter if nothing happens.
+            </p>
+            <p>Someone answers off your frequency? Turn {rig.rit} on and tune to them: only your receiver moves. Press it again to clear it.</p>
             <h2>Your key</h2>
             <p>
               Plug your paddle or straight key into a VBand-style USB adapter. It works like a keyboard: Left Ctrl is dit, Right Ctrl is dah, and a straight key can use either. No
@@ -479,71 +527,63 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
             </button>
           </Menu>
         </div>
-        <div className="face">
-          <div className="display">
-            <span className="freq" role="group" aria-label={`${fmt(vfo)} MHz`}>
-              {[...fmt(vfo)].map((c, i, all) => {
-                const hz = STEP_AT[all.length - i]
-                if (!hz) return c
-                const name = `Tune in ${hz < 1000 ? `${hz} Hz` : `${hz / 1000} kHz`} steps`
-                return (
-                  <button key={hz} className={hz === step ? 'active' : ''} aria-pressed={hz === step} aria-label={name} title={name} onClick={() => setStep(hz)}>
-                    {c}
-                  </button>
-                )
-              })}
-            </span>
-            <span className="unit">MHz</span>
-          </div>
-          <div className="smeter" aria-label="S-meter, power while you send">
-            <div className="scale">
-              {(
-                [['1', -121], ['3', -109], ['5', -97], ['7', -85], ['9', -73], ['+20', -53], ['+40', -33]] as const
-              ).map(([l, dbm]) => (
-                <span key={l} style={{ left: `${meterPos(dbm) * 100}%` }}>
-                  {l}
-                </span>
-              ))}
+        <div className="lcd">
+          {Face ? (
+            <Face freq={freq} rx={rx} bar={meterBar} width={width} rit={rit} utc={utc} />
+          ) : (
+            <div className="face">
+              <div className="display">
+                {freq}
+                <span className="unit">MHz</span>
+              </div>
+              <div className="smeter" aria-label="S-meter, power while you send">
+                <div className="scale">
+                  {(
+                    [['1', -121], ['3', -109], ['5', -97], ['7', -85], ['9', -73], ['+20', -53], ['+40', -33]] as const
+                  ).map(([l, dbm]) => (
+                    <span key={l} style={{ left: `${rig.sPos(dbm) * 100}%` }}>
+                      {l}
+                    </span>
+                  ))}
+                </div>
+                <div className="meter-track">
+                  <div className="bar" ref={meterBar} />
+                </div>
+                <div className="scale">
+                  <span>Po</span>
+                  {[1, 5, 20, 100, 500].map(w => (
+                    <span key={w} style={{ left: `${rig.poPos(w) * 100}%` }}>
+                      {w}
+                    </span>
+                  ))}
+                </div>
+                <span className="reading" ref={meterText} />
+              </div>
             </div>
-            <div className="meter-track">
-              <div className="bar" ref={meterBar} />
-            </div>
-            <div className="scale">
-              <span>Po</span>
-              {[1, 5, 20, 100, 500].map(w => (
-                <span key={w} style={{ left: `${poPos(w) * 100}%` }}>
-                  {w}
-                </span>
-              ))}
-            </div>
-            <span className="reading" ref={meterText} />
-          </div>
-        </div>
+          )}
 
-        <div
-          className="waterfall"
-          onClick={e => {
-            const r = e.currentTarget.getBoundingClientRect()
-            goTo(clampVfo(plan, plan.lo + ((e.clientX - r.left) / r.width) * span))
-          }}
-        >
-          <canvas ref={scope} className="scope" width={WF_W * 2} height={SCOPE_H} />
-          <canvas ref={canvas} width={WF_W} height={WF_H} />
-          <div className="pass" style={{ left: pct(passLo), width: `${(width / span) * 100}%` }} />
-          <div className="vfo" style={{ left: pct(vfo) }} />
-        </div>
-        <div className="ticks">
-          {Array.from({ length: Math.floor(span / tickStep) + 1 }, (_, i) => plan.lo + i * tickStep).map(f => (
-            <span key={f} style={{ left: pct(f) }}>
-              {fmt(f).slice(0, -3)}
-            </span>
-          ))}
-        </div>
-        {cfg.decoder && (
-          <div className="tx rx">
-            RX <span><span>{rxText ? <Prosigns text={rxText} /> : '…'}</span></span>
+          <div
+            className="waterfall"
+            hidden={!rig.scope}
+            onClick={e => {
+              const r = e.currentTarget.getBoundingClientRect()
+              goTo(clampVfo(plan, plan.lo + ((e.clientX - r.left) / r.width) * span))
+            }}
+          >
+            <canvas ref={scope} className="scope" width={WF_W * 2} height={SCOPE_H} />
+            <canvas ref={canvas} width={WF_W} height={WF_H} />
+            <div className="pass" style={{ left: pct(passLo), width: `${(width / span) * 100}%` }} />
+            <div className="vfo" style={{ left: pct(vfo) }} />
           </div>
-        )}
+          <div className="ticks" hidden={!rig.scope}>
+            {Array.from({ length: Math.floor(span / tickStep) + 1 }, (_, i) => plan.lo + i * tickStep).map(f => (
+              <span key={f} style={{ left: pct(f) }}>
+                {fmt(f).slice(0, -3)}
+              </span>
+            ))}
+          </div>
+          {!Face && rx}
+        </div>
         <div className="tx">
           TX <span><span>{tx ? <Prosigns text={tx} /> : '…'}</span></span>
         </div>
