@@ -37,7 +37,9 @@ function setup(t: TestContext, overs: (string | null | Error | Over)[], yourWpm?
       allTold()
       const o = overs.shift()
       if (o instanceof Error) throw o
-      return typeof o === 'string' ? parseOver(o) : (o ?? null)
+      const over = typeof o === 'string' ? parseOver(o) : (o ?? null)
+      if (s.you && over?.de && over.de !== s.call) s.you = over.de // you corrected your call, as in band.ts
+      return over
     },
     yourWpm: () => yourWpm,
     myCall: () => 'VK4ALE',
@@ -72,7 +74,7 @@ test('qso: retries, they repeat the same over on AGN and ask again when they cop
   const info = sent[1]
   assert.match(info, /NAME BOB/)
   assert.equal(sent[2], info)
-  assert.match(sent[3], /AGN|\?/)
+  assert.match(sent[3], /AGN|RPT|\?/)
   assert.equal(sent[4], info)
   assert.equal(s.wpm, 14) // and slower, as asked
   assert.match(sent[5], /TNX FER QSO/)
@@ -161,7 +163,7 @@ test('qso: they come down to your speed, not up to it', async t => {
 })
 
 test('qso: they know you the second time, under the same call only', async t => {
-  const { s, sent, friends, responder } = setup(t, [REPORT, '73', 'W1ABC DE VK4ALE UR 579 579 QTH BRISBANE K', '73', REPORT, '73'])
+  const { s, sent, friends, responder } = setup(t, [REPORT, '73', 'W1ABC DE VK4ALE UR 579 579 QTH BRISBANE K', '73', REPORT.replaceAll('VK4ALE', 'VK2XYZ'), '73'])
   s.you = 'VK4ALE'
   await responder(s)
   assert.deepEqual(friends.map(f => [f.op.call, f.you, f.name]), [['W1ABC', 'VK4ALE', 'JONO']])
@@ -174,4 +176,56 @@ test('qso: they know you the second time, under the same call only', async t => 
   s.you = 'VK2XYZ'
   await responder(s)
   assert.doesNotMatch(sent[other + 1], /TNX AGN/)
+})
+
+test('qso: RPT asks for a repeat, whatever the conditions', async t => {
+  for (const x of ['PSE RPT', 'RPT?', 'QRM PSE RPT', 'QSB QSB PSE RPT K']) {
+    const { s, sent, cqer } = setup(t, ['W1ABC DE VK4ALE K', x, REPORT, '73'])
+    await cqer(s)
+    assert.equal(sent[2], sent[1], x)
+  }
+  const pota = setup(t, ['VK4ALE', 'PSE RPT', 'UR 559 559 BK'])
+  await pota.activator(pota.s)
+  assert.equal(pota.sent[2], pota.sent[1])
+})
+
+test('qso: a weak copy of your call, they send back the part they got', async t => {
+  const { s, sent, log, cqer } = setup(t, ['W1ABC DE VK4ALE K', 'DE VK4ALE VK4ALE', REPORT, '73', 'W1ABC DE VK4ALE K', null])
+  s.youSnr = 2
+  await cqer(s)
+  assert.equal(sent[1], 'VK4?')
+  assert.match(sent[2], /VK4ALE UR 399/) // then the QSO goes on
+  assert.equal(log.length, 1) // the second time you never repeated it: no QSO
+  assert.equal(log[0].status, 'logged')
+  assert.equal(s.you, undefined)
+})
+
+test('qso: a busted call is corrected, theirs and yours', async t => {
+  const theirs = setup(t, ['W1ABD DE VK4ALE K', REPORT, '73'])
+  await theirs.cqer(theirs.s)
+  assert.match(theirs.sent[1], /^DE W1ABC W1ABC VK4ALE DE W1ABC/)
+  assert.doesNotMatch(theirs.sent[2], /^DE/) // you got it right this time
+
+  const { s, sent, log, cqer } = setup(t, ['W1ABC DE VK4ALF K', 'DE VK4ALE VK4ALE', REPORT, '73'])
+  await cqer(s)
+  assert.match(sent[1], /^VK4ALF DE W1ABC/)
+  assert.equal(sent[2], sent[1].replaceAll('VK4ALF', 'VK4ALE'))
+  assert.equal(log[0].you, 'VK4ALE')
+})
+
+test('qso: too fast for them, they ask for QRS once', async t => {
+  const { s, sent, log, cqer } = setup(t, ['W1ABC DE VK4ALE K', REPORT, REPORT, '73'], 30)
+  await cqer(s)
+  assert.match(sent[2], /QRS/)
+  assert.match(sent[3], /TNX FER QSO JONO/)
+  assert.equal(log[0].status, 'logged')
+})
+
+test('qso: they missed your QTH, and a bare answer is not taken for your name', async t => {
+  const o = { ...parseOver('W1ABC DE VK4ALE UR 579 579 QTH BRISBANE K'), qth: undefined, lost: ['qth'] as Over['lost'] }
+  const { s, sent, log, cqer } = setup(t, ['W1ABC DE VK4ALE K', o, 'BRISBANE BRISBANE BK', '73'])
+  await cqer(s)
+  assert.match(sent[2], /QTH/)
+  assert.match(sent[3], /TNX FER QSO OM/)
+  assert.equal(log[0].status, 'logged')
 })

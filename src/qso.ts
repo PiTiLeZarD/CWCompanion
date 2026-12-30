@@ -71,6 +71,23 @@ export function qsoScripts({ plan, world, stations, newOp, addStation, remove, s
     trace(`${s.call} comes down to about your speed: ${s.wpm} wpm (you: ${wpm.toFixed(1)})`)
   }
 
+  /** A weak copy of your call: they send back the part they got ("VK4?"), and take the full one you repeat. False if you don't. */
+  async function wholeCall(s: Station) {
+    if (s.youSnr + rand(-3, 3) >= 6) return true
+    trace(`${s.call} only got part of your call`)
+    const part = s.you!.slice(0, Math.ceil(s.you!.length / 2))
+    await say(s, `${part}?`)
+    const o = await waitUser(s, 8000)
+    // the full one may fix what they had
+    const full = o && (o.de ?? o.calls.find(c => c.startsWith(part)))
+    if (full) s.you = full
+    return !!full
+  }
+
+  /** You got their call slightly wrong: they send it again before anything else. */
+  const fixCall = (s: Station, o: Over) =>
+    !o.calls.includes(s.call) && o.calls.some(c => c !== s.you && nearCall(c, s.call)) ? `DE ${s.call} ${s.call} ` : ''
+
   /** A QSO with you, open until the script marks it logged. If it ends any other way (they gave up, you left the band), it's abandoned. */
   async function withQso<T>(s: Station, fields: Pick<Qso, 'sent' | 'rcvd' | 'park'>, script: (q: Qso) => Promise<T>) {
     const q: Qso = { call: s.call, name: '', qth: '', status: 'open', wpm: s.wpm, ...fields }
@@ -101,6 +118,10 @@ export function qsoScripts({ plan, world, stations, newOp, addStation, remove, s
         if (you && o.calls.every(c => nearCall(c, s.call) || c === you)) {
           s.you = you
           matchSpeed(s)
+          if (!(await wholeCall(s))) {
+            s.you = undefined
+            continue
+          }
           await qsoWithUser(s, o, true)
           if (Math.random() < 0.25) return // done for now
           await sleep(rand(1000, 3000))
@@ -194,15 +215,17 @@ export function qsoScripts({ plan, world, stations, newOp, addStation, remove, s
       }
       if (!youCalledThem) match(first) // you answered with your report already
       let sent = plans[style][0]
-      let last = sent()
+      let last = fixCall(s, first) + sent()
       if (sent === info) update(q, { name: s.name, qth: s.qth })
       let next = 1
       await say(s, last)
       let silent = 0
       const lost = new Set(first.lost) // what they've missed so far, until you send it again
-      let asked = false // your next over answers a question of theirs
+      let asked = '' // what they just asked you for: your next over answers it
       let asksLeft = 2
+      let askedQrs = false
       while (true) {
+        const had = you()
         const o = await waitUser(s, 40_000)
         if (!o) {
           if (++silent > 1) return trace(`${s.call} gave up on you`)
@@ -213,15 +236,29 @@ export function qsoScripts({ plan, world, stations, newOp, addStation, remove, s
         // nothing but stray letters: ask again rather than guess
         if (!o.bye && !o.agn && !o.text.split(' ').some(w => w.length > 1 && w !== 'BK')) {
           trace(`${s.call} couldn't copy that`)
-          await say(s, pick(['AGN?', 'PSE AGN', '?']))
+          await say(s, msg.missedAll())
           continue
         }
         if (wantsRepeat(o) && !o.asks.length) {
           await say(s, last)
           continue
         }
-        name ??= asked ? answeredName(o) : o.name
+        // well over their own speed: some ask you to slow down, once, and wait for it again
+        if (!askedQrs && !o.bye && (yourWpm() ?? 0) > s.op.wpm * 1.3 && Math.random() < 0.7) {
+          askedQrs = true
+          trace(`${s.call} finds you too fast: ${yourWpm()!.toFixed(1)} wpm, they do ${s.op.wpm}`)
+          await say(s, msg.tooFast())
+          continue
+        }
+        // you only corrected your call: they confirm it by sending the over again with the right one
+        if (you() !== had && !o.rst && !o.name && !o.bye && !o.asks.length && !o.lost.length) {
+          last = last.replaceAll(had, you())
+          await say(s, last)
+          continue
+        }
+        name ??= asked.includes('NAME') ? answeredName(o) : o.name
         update(q, { sent: q.sent || (o.rst ?? '') })
+        if (o.qth) lost.delete('qth')
         o.lost.forEach(k => lost.add(k))
         if (o.asks.length && !o.bye) {
           last = await answer(s, q, o)
@@ -229,9 +266,12 @@ export function qsoScripts({ plan, world, stations, newOp, addStation, remove, s
         }
         if (!asked) match(o) // a bare answer to their question says nothing about how chatty you are
         const missing: string[] = [lost.has('rst') && !q.sent ? ['RST'] : [], lost.has('name') && !name && style !== 'quick' ? ['NAME'] : []].flat()
-        asked = missing.length > 0 && !o.bye && asksLeft-- > 0
+        // the QTH on its own, so a bare "JONO JONO" or "BRISBANE BRISBANE" is clear
+        if (!missing.length && lost.has('qth') && style !== 'quick') missing.push('QTH')
+        asked = missing.length > 0 && !o.bye && asksLeft-- > 0 ? missing.join(' ES ') : ''
         if (asked) {
-          last = msg.missed(missing.join(' ES '))
+          if (asked === 'QTH') lost.delete('qth') // whatever you answer will do
+          last = msg.missed(asked)
           await say(s, last)
           continue
         }
@@ -242,7 +282,7 @@ export function qsoScripts({ plan, world, stations, newOp, addStation, remove, s
           return
         }
         sent = plan[next++]
-        last = sent()
+        last = fixCall(s, o) + sent()
         if (sent === info) update(q, { name: s.name, qth: s.qth })
         await say(s, last)
       }
@@ -317,17 +357,7 @@ export function qsoScripts({ plan, world, stations, newOp, addStation, remove, s
   /** The activator works you: maybe a partial call first, your report, yours back, TU. s.you is set: the call they copied out of the pile. */
   async function workHunter(s: Station) {
     return withQso(s, { sent: '', rcvd: cut(rst(s, s.youDbm, s.youSnr)), park: s.park }, async q => {
-      // a weak copy of your call: they send back what they got
-      if (s.youSnr + rand(-3, 3) < 6) {
-        trace(`${s.call} only got part of your call`)
-        const part = s.you!.slice(0, Math.ceil(s.you!.length / 2))
-        await say(s, `${part}?`)
-        const o = await waitUser(s, 8000)
-        // you repeat your call: the full one, which may fix what they had
-        const full = o && (o.de ?? o.calls.find(c => c.startsWith(part)))
-        if (!full) return false
-        s.you = full
-      }
+      if (!(await wholeCall(s))) return false
       let report = msg.potaReport(s.you!, q.rcvd, known(s, s.you!)?.again)
       await say(s, report)
       for (let n = 0; n < 3; n++) {

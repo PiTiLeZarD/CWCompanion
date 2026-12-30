@@ -229,6 +229,11 @@ test('ops: asking for one thing', async () => {
   assert.deepEqual(asks('RST? RIG? ANT? PWR? WX? CALL? PARK?'), ['rst', 'rig', 'ant', 'pwr', 'wx', 'call', 'park'])
   for (const t of ['UR RST 579 579 NAME JONO JONO QTH BRISBANE HW? K', 'W1ABC DE VK4ALE TNX FER CALL = UR 599 K', 'PSE AGN', 'RST AGN 579 579 K', 'QRZ?', 'K1A?']) assert.deepEqual(asks(t), [], t)
   assert.equal(parseOver('PSE NAME AGN').name, undefined)
+  for (const t of ['NAME RPT', 'PSE RPT NAME', 'QRM PSE NAME RPT K']) assert.deepEqual([asks(t), parseOver(t).name], [['name'], undefined], t)
+  for (const t of ['PSE RPT', 'RPT?', 'QRN PSE RPT']) assert.ok(parseOver(t).agn && parseOver(t).partial === undefined, t)
+  for (const t of ['TNX FER RPT', 'R TNX RPT UR 579', 'UR RPT 579', 'UR RPT IS 579', 'RPT 579']) assert.ok(!parseOver(t).agn, t) // RPT as "report"
+  assert.equal(parseOver('NAME JONO QTH BRISBANE K').qth, 'BRISBANE')
+  for (const t of ['QTH?', 'PSE QTH AGN', 'QTH NAME?']) assert.equal(parseOver(t).qth, undefined, t)
   const op = { ...randomOp(new Date()), call: 'W1ABC', name: 'BOB', bt: true }
   assert.equal(msg.asked(op, ['name', 'rst'], '579'), 'NAME BOB BOB = UR RST 579 579 BK')
 })

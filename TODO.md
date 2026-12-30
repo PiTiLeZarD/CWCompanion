@@ -34,7 +34,7 @@ One fixed population, about 3 million ops worldwide, each with their own behavio
 
 - [ ] Stations drifting or QSYing mid-session.
 - [ ] Export the QSO log as ADIF.
-- [ ] Optional: stations grumble `PSE QRS` / `PSE SPACING` when they had to piece your over together.
+- [ ] Optional: stations grumble `PSE SPACING` when they had to piece your over together.
 - [ ] Paddle debounce in the Pico firmware (the old paddle bounced; the magnetic key doesn't).
 - [ ] Optional: longer ragchews written by Claude.
 

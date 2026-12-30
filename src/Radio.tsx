@@ -450,8 +450,8 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
               today's solar conditions from NOAA (SFI and K). So set your grid: {FALLBACK_GRID} is used until you do. If a band is quiet, try another one or come back later.
             </p>
             <p>
-              Missed something? Ask for just that: NAME?, QTH?, RST?, RIG?, ANT?, PWR?, WX? or CALL?. AGN? repeats the whole over. Most ops come down to your speed; QRS slows them
-              further. When you're weak they miss things too, so send your report and name twice.
+              Missed something? Ask for just that: NAME?, QTH?, RST?, RIG?, ANT?, PWR?, WX? or CALL?. AGN? or PSE RPT repeats the whole over. Most ops come down to your speed; QRS slows them
+              further. When you're weak they miss things too, so send your report and name twice. They can ask you to slow down (PSE QRS) or repeat your call (VK4?) too.
             </p>
             <h2>Something odd?</h2>
             <p>

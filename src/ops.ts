@@ -554,7 +554,11 @@ export const msg = {
     return `${asks.map(k => item[k]).join(bt(a))} BK`
   },
   /** They missed part of your over. */
-  missed: (what: string) => pick([`${what}?`, `PSE ${what} AGN BK`, `QSB QSB PSE ${what} AGN BK`]),
+  missed: (what: string) => pick([`${what}?`, `PSE ${what} AGN BK`, `PSE RPT ${what} BK`, `${pick(CONDITIONS)} PSE ${what} AGN BK`]),
+  /** They missed all of it. */
+  missedAll: () => pick(['AGN?', 'PSE AGN', '?', 'PSE RPT', `${pick(CONDITIONS)} PSE RPT`]),
+  /** You're too fast for them. */
+  tooFast: () => pick(['PSE QRS', 'QRS PSE', 'PSE QRS QRS']),
   bye: (a: Op, to: string, name?: string) => `${to} DE ${a.call} R TNX FER QSO ${name ?? 'OM'}${bt(a)}73 ES GUD DX ${to} DE ${a.call} ~`,
   lastBye: (a: Op, to: string, name?: string) => `TU ${name ? `${name} ` : ''}73 ${to} DE ${a.call} ~ E E`,
   busy: () => pick(['QRL', 'C', 'YES', 'QRL PSE QSY', 'PSE QSY']),
@@ -565,6 +569,8 @@ export const msg = {
   potaHunterReply: (r: string, again?: string) => again ? `BK TU ${again} UR ${r} ${r} 73 BK` : pick([`BK TU UR ${r} ${r} 73 BK`, `R TU ${r} ${r} 73`, `BK TU ${r} 73 BK`, `RR UR ${r} TU 73 E E`]),
   potaTu: (a: Op) => pick(['TU 73 QRZ?', `TU 73 DE ${a.call}`, 'TU QRZ?', `E E TU ${a.call}`]),
 }
+
+const CONDITIONS = ['QRM', 'QRN', 'QSB']
 
 const CALL = /^([A-Z]{1,2}|\d[A-Z]|[A-Z]\d)\d[A-Z]{1,4}(\/[A-Z0-9]+)?$/
 export const isCall = (t: string) => CALL.test(t)
@@ -619,9 +625,12 @@ export const handsOver = (over: string) => /(^|\s)(K|BK|KN)$|[(~#+?]$/.test(over
 export function parseOver(text: string) {
   // forgive a learner's fist: drop undecodable letters and punctuation, and a '?' sent after a word gap still belongs to the word
   const t = text.toUpperCase().replace(/[*.,:;'"!]/g, '').replace(/\s+\?/g, '?').replace(/\s+/g, ' ').trim()
+    // RPT is "repeat", same as AGN, except in "TNX FER RPT" or "UR RPT 579", where it's your report
+    .replace(/(?<!\b(?:TNX|FER|UR|TU|FB|MY) )\bRPT\b(?! (?:IS )?[1-5])/g, 'AGN')
   const words = t.split(' ')
   const calls = words.map(w => w.replace(/\?+$/, '')).filter(isCall)
   const de = /\bDE ([A-Z0-9/]+)/.exec(t)?.[1]
+  const qth = /\bQTH (?:(?:IS|HR) )?([A-Z]{2,})/.exec(t)?.[1]
   return {
     text: t,
     calls,
@@ -632,6 +641,7 @@ export function parseOver(text: string) {
     qrs: words.includes('QRS'),
     bye: words.some(w => w === '73' || w === '~' || w === 'SK' || w === 'GB') || t.endsWith('TU') || DIT_DIT.test(t),
     name: copyName(words),
+    qth: qth && !NAME_STOP.has(qth) && !ASKS[qth] ? qth : undefined,
     // right after RST/UR a person expects a report, so "5 79" still reads as 579
     rst: /\b(?:RST|UR)(?: IS)? ([1-5]) ?([1-9N]) ?([1-9N])\b/.exec(t)?.slice(1).join('') ?? /\b([345][1-9N][9N])\b/.exec(t)?.[1],
     asks: askedFor(t),
@@ -642,14 +652,14 @@ export function parseOver(text: string) {
 }
 
 export type Over = ReturnType<typeof parseOver>
-type Lost = 'name' | 'rst'
+type Lost = 'name' | 'rst' | 'qth'
 
-/** What's left of your over at this SNR: near the noise they miss your report or name, less often if you sent it more than once. */
+/** What's left of your over at this SNR: near the noise they miss your report, name or QTH, less often if you sent it more than once. */
 export function copyThrough(o: Over, snr: number): Over {
   const miss = Math.min(0.6, Math.max(0, (10 - snr) / 16))
   const words = o.text.split(' ')
-  const lost = (['name', 'rst'] as const).filter(k => o[k] && Math.random() < miss ** Math.max(1, words.filter(w => w === o[k]).length))
-  return { ...o, lost, name: lost.includes('name') ? undefined : o.name, rst: lost.includes('rst') ? undefined : o.rst }
+  const lost = (['name', 'rst', 'qth'] as const).filter(k => o[k] && Math.random() < miss ** Math.max(1, words.filter(w => w === o[k]).length))
+  return { ...o, lost, name: lost.includes('name') ? undefined : o.name, rst: lost.includes('rst') ? undefined : o.rst, qth: lost.includes('qth') ? undefined : o.qth }
 }
 
 export type LogFields = { call: string; sent: string; rcvd: string; name: string; qth: string; park?: string } // park: theirs, when you hunt them
