@@ -1,8 +1,8 @@
 import type { Station, World } from './band.ts'
 import { distanceKm } from './geo.ts'
 import { remember } from './friends.ts'
-import { answeredName, msg, nearCall, pick, rand, rst, type Op, type Over, type Qso } from './ops.ts'
-import type { BandPlan } from './propagation.ts'
+import { answeredName, cwtExchange, cwtNr, msg, nearCall, pick, rand, rst, type Op, type Over, type Qso } from './ops.ts'
+import { cwtRange, type BandPlan } from './propagation.ts'
 import { trace } from './trace.ts'
 
 /** Ragchew vs quick bias per band: >1 chattier, <1 more DX-style. */
@@ -22,11 +22,11 @@ type Deps = {
   say: (s: Station, text: string) => Promise<void> // after a reaction time, and not over you
   waitUser: (s: Station, ms: number) => Promise<Over | null> // your next over, null on timeout
   yourWpm: () => number | undefined // how fast you key, once you've sent enough to tell
-  myCall: () => string // your call while you activate a park, '' otherwise
+  myCall: () => string // your call while you activate a park or run in a CWT, '' otherwise
   onQso: (q: Qso) => void
 }
 
-/** What stations say and when: CQs, QSOs with you and each other, POTA. No audio or clock in here, so it runs in tests. */
+/** What stations say and when: CQs, QSOs with you and each other, POTA, CWT. No audio or clock in here, so it runs in tests. */
 export function qsoScripts({ plan, world, stations, newOp, addStation, remove, sleep, run, send, say, waitUser: nextOver, yourWpm, myCall, onQso }: Deps) {
   /** Your next over. Whoever hears you ask for QRS slows down, whatever they were doing. */
   async function waitUser(s: Station, ms: number) {
@@ -386,11 +386,12 @@ export function qsoScripts({ plan, world, stations, newOp, addStation, remove, s
     })
   }
 
-  // an over that opens the frequency again: QRZ, CQ, 73, or TU with no call in it
-  const opens = (o: Over) => /\b(QRZ|CQ)\b/.test(o.text) || o.bye || (/\bTU\b/.test(o.text) && !o.calls.some(c => c !== myCall())) || o.text === '?'
+  // an over that opens the frequency again: QRZ, CQ, CWT, 73, or TU with no call in it
+  const opens = (o: Over) => /\b(QRZ|CQ|CWT)\b/.test(o.text) || o.bye || (/\bTU\b/.test(o.text) && !o.calls.some(c => c !== myCall())) || o.text === '?'
 
   /** A hunter calling you: calls until you work them, stands by while you work someone else, gives up after a few tries. */
-  async function hunter(s: Station) {
+  async function hunter(s: Station, cwt = false) {
+    if (cwt) contestSpeed(s)
     matchSpeed(s)
     for (let n = 0, patience = Math.round(rand(3, 7)); n < patience; n++) {
       await sleep(rand(100, 1500)) // everyone jumps in at slightly different times
@@ -398,7 +399,7 @@ export function qsoScripts({ plan, world, stations, newOp, addStation, remove, s
       let o = await waitUser(s, 12_000)
       if (!o) return trace(`${s.call} stops calling you`)
       const others = o.calls.filter(c => c !== myCall())
-      if (others.some(c => nearCall(c, s.call))) return huntQso(s, o)
+      if (others.some(c => nearCall(c, s.call))) return cwt ? cwtCallerQso(s, o) : huntQso(s, o)
       // a partial that isn't them, or you're working someone else: stand by until you open up again
       const notMe = o.partial ? !s.call.includes(o.partial) : others.length > 0
       while (notMe && o && !opens(o)) o = await waitUser(s, 30_000)
@@ -422,14 +423,124 @@ export function qsoScripts({ plan, world, stations, newOp, addStation, remove, s
         ask = ''
       }
       if (!q.sent) return trace(`${s.call} never got a report from you`)
-      const reply = msg.potaHunterReply(r, known(s, myCall())?.again)
-      await say(s, reply)
-      logged(s, q, myCall())
-      o = await waitUser(s, 10_000) // done, unless you ask again
-      if (o?.asks.length) await answer(s, q, o)
-      else if (o && wantsRepeat(o)) await say(s, reply)
+      await lastOver(s, q, msg.potaHunterReply(r, known(s, myCall())?.again))
     })
   }
 
-  return { cqer, simQso, responder, activator, hunter }
+  /** They called you and have your side: they send theirs and log you. */
+  async function lastOver(s: Station, q: Qso, reply: string, name?: string) {
+    await say(s, reply)
+    logged(s, q, myCall(), name)
+    const o = await waitUser(s, 10_000) // done, unless you ask again
+    if (o?.asks.length) await answer(s, q, o)
+    else if (o && wantsRepeat(o)) await say(s, reply)
+  }
+
+  // ---- CWT ----
+  /** Everyone's faster in a contest. They still come down to your speed. */
+  const contestSpeed = (s: Station) => (s.wpm = s.eff = Math.max(s.wpm, Math.round(rand(24, 34))))
+
+  /** Someone running in a CWT: works you, or whoever else calls, until it's quiet or the hour is up. */
+  async function cwtRunner(s: Station) {
+    contestSpeed(s)
+    let cq = true
+    for (let quiet = 0; quiet < 6 && cwtRange(plan, new Date()); ) {
+      if (cq) await send(s, msg.cwtCq(s))
+      cq = true
+      const o = await waitUser(s, rand(2500, 5000))
+      if (o) {
+        quiet = 0
+        const you = callerIn(s, o)
+        if (o.qrl || o.cq) await say(s, msg.busy())
+        else if (you && o.calls.every(c => nearCall(c, s.call) || c === you)) {
+          s.you = you
+          matchSpeed(s)
+          cq = !(await cwtRunnerQso(s, o)) // their TU, with their call in it, is the next CQ
+        }
+        continue
+      }
+      if (Math.random() >= 0.6) {
+        quiet++
+        continue
+      }
+      quiet = 0
+      const b = addStation(newOp(), s.freq + rand(-60, 60))
+      try {
+        contestSpeed(b)
+        await say(b, b.call)
+        await say(s, `${b.call} ${msg.cwtExchange(s)}`)
+        await say(b, msg.cwtExchange(b))
+        await say(s, msg.cwtTu(s))
+        cq = false
+      } finally {
+        remove(b)
+      }
+    }
+  }
+
+  /** You called someone running: exchange, yours back, TU. s.you is set: the call they copied. True once they've logged you. */
+  async function cwtRunnerQso(s: Station, first: Over) {
+    return withQso(s, { sent: '', rcvd: cwtNr(s) }, async q => {
+      if (!(await wholeCall(s))) return false
+      const over = `${fixCall(s, first)}${s.you} ${msg.cwtExchange(s)}`
+      update(q, { name: s.name })
+      await say(s, over)
+      const name = await yourExchange(s, q, over)
+      if (!name) return false
+      await say(s, msg.cwtTu(s))
+      logged(s, q, s.you!, name)
+      return true
+    })
+  }
+
+  /** You're running and came back to them: they take your exchange and send theirs. */
+  async function cwtCallerQso(s: Station, first: Over) {
+    return withQso(s, { sent: '', rcvd: cwtNr(s) }, async q => {
+      const name = await yourExchange(s, q, s.call, first)
+      if (!name) return
+      update(q, { name: s.name })
+      await lastOver(s, q, `${fixCall(s, first)}${pick(['', 'TU ', 'R '])}${msg.cwtExchange(s)}`, name)
+    })
+  }
+
+  /** Waits for your name and number, asking for whatever is missing. over: what they send again on AGN. Returns your name, or undefined if you never finish. */
+  async function yourExchange(s: Station, q: Qso, over: string, o: Over | null = null) {
+    let name: string | undefined
+    let nr: string | undefined
+    let misses = Math.random() < (10 - s.youSnr) / 16 // near the noise they lose your number the first time
+    for (let n = 0, quiet = 0; n < 6; n++, o = null) {
+      const had = s.you
+      o ??= await waitUser(s, 12_000)
+      if (!o) {
+        if (quiet++) break
+        await say(s, over)
+        continue
+      }
+      if (o.asks.length) {
+        await answer(s, q, o)
+        continue
+      }
+      const x = cwtExchange(o.text, name)
+      // AGN, or only a call: yours again because you missed them, or corrected
+      if (wantsRepeat(o) || (x.name === name && !x.nr && o.calls.length)) {
+        if (had && s.you) over = over.replaceAll(had, s.you)
+        await say(s, over)
+        continue
+      }
+      if (misses && x.nr) {
+        misses = false
+        x.nr = undefined
+      }
+      name = x.name
+      nr = x.nr ?? nr
+      if (name && nr) {
+        update(q, { sent: nr })
+        return name
+      }
+      await say(s, name ? 'NR?' : nr ? 'NAME?' : 'AGN?')
+    }
+    trace(`${s.call} never got your exchange`)
+  }
+
+  return { cqer, simQso, responder, activator, hunter, opens, cwtRunner }
 }

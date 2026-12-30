@@ -16,6 +16,15 @@ export const BANDS: BandPlan[] = [
   { name: '10m', lo: 28_000_000, hi: 28_070_000, noise: -149, slots: 15 },
 ]
 
+const CWT_HOURS = [[3, 13], [3, 19], [4, 3], [4, 7]] // UTC day of the week and hour: https://cwops.org/cwops-tests/
+
+/** Where this band's CWT activity is, if one of the weekly one-hour CWops tests is on: 28 to 45 kHz up from the band edge, never on 30, 17 or 12 m. */
+export function cwtRange({ name, lo, hi }: BandPlan, d: Date): [lo: number, hi: number] | undefined {
+  if (['30m', '17m', '12m'].includes(name) || !CWT_HOURS.some(([day, h]) => d.getUTCDay() === day && d.getUTCHours() === h)) return undefined
+  const edge = Math.floor(lo / 1e5) * 1e5 // our 160 m plan starts above the band edge
+  return [edge + 28_000, Math.min(edge + 45_000, hi - 500)]
+}
+
 export type Solar = { sfi: number; k: number; source: string }
 export const DEFAULT_SOLAR: Solar = { sfi: 120, k: 2, source: 'default' }
 

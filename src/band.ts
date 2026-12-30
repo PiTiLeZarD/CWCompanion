@@ -4,7 +4,7 @@ import { localHour, type LatLon } from './geo.ts'
 import { keyerBus } from './keyer.ts'
 import { keyedWpm, timeline, type Mark } from './morse.ts'
 import { copyThrough, handsOver, msg, nearCall, parseOver, pick, rand, randomOp, slip, type LogFields, type Op, type Over, type Qso } from './ops.ts'
-import { noiseDbmHz, pathDbm, type BandPlan, type Solar } from './propagation.ts'
+import { cwtRange, noiseDbmHz, pathDbm, type BandPlan, type Solar } from './propagation.ts'
 import { qsoScripts } from './qso.ts'
 import { trace } from './trace.ts'
 
@@ -14,8 +14,10 @@ const HEARING_HZ = 300 // how far off their frequency an op still hears you
 export const HANDOVER_MS = 1500 // after K, KN, BK, SK, AR, '?' or dit dit, this much silence hands the over to them
 export const OVER_END_MS = 5000 // without one, they wait this long in case you're still going
 
-/** Splits your keying into overs: onText gets the over so far on every letter, onEnd the whole over once you hand over or stop. Returns a cleanup. */
-export function trackOvers(onText: (over: string) => void, onEnd: (over: string) => void) {
+const CWT_END_MS = 2500 // in a CWT nobody sends K: any pause this long hands over
+
+/** Splits your keying into overs. inCwt: whether contest pace applies. onText gets the over so far on every letter, onEnd the whole over once you hand over or stop. Returns a cleanup. */
+export function trackOvers(onText: (over: string) => void, onEnd: (over: string) => void, inCwt = () => false) {
   let over = ''
   let timer: ReturnType<typeof setTimeout> | undefined
   const arm = () => {
@@ -24,7 +26,7 @@ export function trackOvers(onText: (over: string) => void, onEnd: (over: string)
       const done = over
       over = ''
       if (done.trim()) onEnd(done)
-    }, handsOver(over) ? HANDOVER_MS : OVER_END_MS)
+    }, handsOver(over) ? HANDOVER_MS : inCwt() ? CWT_END_MS : OVER_END_MS)
   }
   const onChar = (e: Event) => {
     const c = (e as CustomEvent<string>).detail
@@ -180,10 +182,10 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
   /** Someone on the band: usually a stranger, sometimes an op you've worked. */
   const newOp = (friendChance = 0.002) => recall(world.friends, new Date(), stations.map(s => s.call), friendChance) ?? randomOp(new Date())
 
-  function freeFreq() {
+  function freeFreq([lo, hi] = [plan.lo + 500, plan.hi - 500]) {
     let f = 0
     for (let i = 0; i < 20; i++) {
-      f = Math.round(rand(plan.lo + 500, plan.hi - 500) / 10) * 10
+      f = Math.round(rand(lo, hi) / 10) * 10
       if (stations.every(s => Math.abs(s.freq - f) > 400)) break
     }
     return f
@@ -322,7 +324,7 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
       const expire = () => {
         if (performance.now() - lastUserKey < OVER_END_MS + 1000) id = setTimeout(expire, 1000)
         else {
-          trace(`${s.call} heard nothing from you for ${(ms / 1000).toFixed(0)}s`)
+          if (nearby(s)) trace(`${s.call} heard nothing from you for ${(ms / 1000).toFixed(0)}s`)
           done(null)
         }
       }
@@ -344,19 +346,21 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
   const weekend = [0, 6].includes(new Date().getUTCDay()) ? 1.4 : 1
 
   // ---- scripts ----
-  const { cqer, simQso, responder, activator, hunter } = qsoScripts({
+  const { cqer, simQso, responder, activator, hunter, opens, cwtRunner } = qsoScripts({
     plan, world, stations, newOp, addStation, remove, sleep, run, send, say, waitUser, onQso,
     yourWpm: () => yourWpm,
     myCall: () => myCall,
   })
+
+  const tooWeak = (op: Op) => link(op).dbm < noiseHz + CW_BW_DB - 12 // on the air, but not for you
 
   /** One op's life on this band: on, maybe audible, a CQ or a QSO, off again. */
   async function slot() {
     await sleep(rand(0, 4000))
     while (true) {
       const op = newOp()
-      if (link(op).dbm < noiseHz + CW_BW_DB - 12) {
-        await sleep(rand(30_000, 120_000)) // on the air, but not for you
+      if (tooWeak(op)) {
+        await sleep(rand(30_000, 120_000))
         continue
       }
       const s = addStation(op, freeFreq())
@@ -382,12 +386,31 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
   }
   for (let i = 0; i < Math.round(plan.slots * weekend); i++) run(slot())
 
+  /** One of the crowd that turns up when a CWT starts, on top of everyone else, and is gone when it ends. */
+  async function cwtSlot() {
+    while (true) {
+      await sleep(rand(0, 30_000))
+      const range = cwtRange(plan, new Date())
+      if (!range) continue
+      const op = newOp()
+      if (tooWeak(op)) continue
+      const s = addStation(op, freeFreq(range))
+      try {
+        await cwtRunner(s)
+      } finally {
+        remove(s)
+      }
+    }
+  }
+  for (let i = 0; i < plan.slots; i++) run(cwtSlot())
+
   // ---- POTA ----
   const activators = new Set<Station>() // on the band, for the spots list
-  const hunters = new Set<Station>() // calling you while you activate
+  const hunters = new Set<Station>() // calling you while you activate or run
   let myCall = ''
+  let myCwt = false // myCall is running in a CWT, not activating
 
-  /** You called CQ POTA: hunters who can hear you pile in. Called again on QRZ? for late arrivals, up to 8 at once. */
+  /** You called CQ POTA or CQ CWT: hunters who can hear you pile in. Called again on QRZ? for late arrivals, up to 8 at once. */
   function spawnHunters(n: number) {
     for (let i = 0; i < n && hunters.size < 8; i++) {
       const op = newOp(0.02) // people you know are quicker to call you
@@ -395,7 +418,7 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
       const s = addStation(op, rx.vfo + rand(-150, 150))
       hunters.add(s)
       trace(`${who(s)} hunts you`)
-      run(hunter(s).finally(() => {
+      run(hunter(s, myCwt).finally(() => {
         hunters.delete(s)
         remove(s)
       }))
@@ -429,15 +452,21 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
       s.inbox!(heard)
     }
     const pota = o.cq && /\bPOTA\b/.test(o.text)
-    if (o.cq && o.de) myCall = pota ? o.de : '' // a plain CQ means you've stopped activating
-    else if (myCall && o.de) myCall = o.de // activating and you corrected your call
+    const cwtOn = !!cwtRange(plan, new Date())
+    const cwt = o.cq && cwtOn && /\bCWT\b/.test(o.text)
+    const you = o.de ?? (cwt ? o.calls[0] : undefined) // "CQ CWT VK4ALE": contesters leave out the DE
+    if (o.cq && you) {
+      myCall = pota || cwt ? you : '' // a plain CQ means you've stopped activating
+      myCwt = cwt
+    } else if (myCall && o.de) myCall = o.de // activating and you corrected your call
     // you're activating: a QRZ or another CQ POTA brings in late arrivals (you've been spotted)
-    if (myCall && (pota || /\bQRZ\b/.test(o.text))) spawnHunters(Math.round((plan.slots * weekend) / (hunters.size ? 10 : 3)))
+    // in a CWT, so does the TU that ends each QSO
+    if (myCall && (pota || cwt || (myCwt ? cwtOn && opens(o) : /\bQRZ\b/.test(o.text)))) spawnHunters(Math.round((plan.slots * weekend) / (hunters.size ? 10 : 3)))
     if (listening.length) return
     trace(`  nobody heard it while listening${near.length ? ' (the ones that copied it were not waiting for you)' : ''}`)
     const busy = near.filter(s => !hunters.has(s))
     if ((o.qrl || (o.cq && !hunters.size)) && busy.length) run(say(busy[0], msg.busy())) // frequency in use
-    else if (o.cq && o.de && !pota) spawnResponders(o.de)
+    else if (o.cq && o.de && !pota && !cwt) spawnResponders(o.de)
   }
 
   // ---- QRN and QRM: everything on the band that isn't a station ----

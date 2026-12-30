@@ -496,6 +496,9 @@ export function rst(op: Op, dbm: number, snr: number) {
   return `${r}${s}9`
 }
 
+/** Their CWops member number. From the call, so it's the same every week, and for friends saved before there was a CWT. */
+export const cwtNr = (op: Op) => String(1 + [...op.call].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 3700, 0))
+
 const greet = (op: Op, d: Date) => {
   const h = localHour(op.loc, d)
   return h < 12 ? 'GM' : h < 18 ? 'GA' : 'GE'
@@ -550,6 +553,7 @@ export const msg = {
       wx: `WX ${times(2, a.wx)}`,
       call: `DE ${times(2, a.call)}`,
       park: park ? times(2, park) : 'NO PARK HR',
+      nr: `NR ${times(2, cwtNr(a))}`,
     }
     return `${asks.map(k => item[k]).join(bt(a))} BK`
   },
@@ -568,6 +572,10 @@ export const msg = {
   potaReport: (to: string, r: string, again?: string) => again ? `${to} GM ${again} UR ${r} ${r} BK` : pick([`${to} ${r} ${r} BK`, `${to} UR ${r} BK`, `${to} GM UR ${r} ${r} BK`, `${to} TU ${r} BK`]),
   potaHunterReply: (r: string, again?: string) => again ? `BK TU ${again} UR ${r} ${r} 73 BK` : pick([`BK TU UR ${r} ${r} 73 BK`, `R TU ${r} ${r} 73`, `BK TU ${r} 73 BK`, `RR UR ${r} TU 73 E E`]),
   potaTu: (a: Op) => pick(['TU 73 QRZ?', `TU 73 DE ${a.call}`, 'TU QRZ?', `E E TU ${a.call}`]),
+  // CWT: no report, no K
+  cwtCq: (a: Op) => pick([`CQ CWT ${a.call} ${a.call}`, `CQ CWT ${a.call}`, `CWT ${a.call} ${a.call}`, `CQ CWT DE ${a.call}`]),
+  cwtExchange: (a: Op) => `${a.name} ${cwtNr(a)}`,
+  cwtTu: (a: Op) => pick([`TU ${a.call}`, `TU ${a.call} CWT`, `TU CWT ${a.call}`, `R TU ${a.call}`]),
 }
 
 const CONDITIONS = ['QRM', 'QRN', 'QSB']
@@ -606,8 +614,19 @@ export function answeredName(o: Over) {
   return o.name ?? copyName(['NAME', ...o.text.split(' ').filter(w => !filler.has(w) && !isCall(w))])
 }
 
-export type Ask = 'name' | 'qth' | 'rst' | 'rig' | 'ant' | 'pwr' | 'wx' | 'call' | 'park'
-const ASKS: Record<string, Ask> = { NAME: 'name', NM: 'name', OP: 'name', QTH: 'qth', RST: 'rst', RIG: 'rig', ANT: 'ant', PWR: 'pwr', WX: 'wx', CALL: 'call', PARK: 'park', REF: 'park' }
+const CWT_FILLER = new Set('TU R RR UR K BK NAME NR NBR ES CQ CWT TEST AGN QSL E EE 73 5NN 599 = # ( ~ +'.split(' '))
+/** Your CWT exchange: your name, then your CWops number, or your state, province, country prefix or CWA. name: the one they already have, so a bare "MA" is not taken for it. */
+export function cwtExchange(text: string, name?: string) {
+  const words = text
+    .replace(/\bG[MAE] (?=[A-Z]{3})/g, '') // a greeting, but "BOB GA" is in Georgia
+    .split(' ')
+    .filter((w, i, all) => !CWT_FILLER.has(w) && !isCall(w) && !(w === 'DE' && isCall(all[i + 1] ?? ''))) // "BOB DE" is in Delaware
+  name ??= words.find(w => /^[A-Z]{2,}$/.test(w))
+  return { name, nr: words.findLast(w => w !== name && /^([\dTN]+|[A-Z]{1,3}|[A-Z]{1,2}\d|\d[A-Z]\d?)$/.test(w)) }
+}
+
+export type Ask = 'name' | 'qth' | 'rst' | 'rig' | 'ant' | 'pwr' | 'wx' | 'call' | 'park' | 'nr'
+const ASKS: Record<string, Ask> = { NAME: 'name', NM: 'name', OP: 'name', QTH: 'qth', RST: 'rst', RIG: 'rig', ANT: 'ant', PWR: 'pwr', WX: 'wx', CALL: 'call', PARK: 'park', REF: 'park', NR: 'nr', NBR: 'nr' }
 const ITEM = `(?:${Object.keys(ASKS).join('|')})`
 const ITEMS = `\\b(${ITEM}(?: (?:ES )?${ITEM})*)`
 // "NAME?", "NAME ES QTH?", "RST AGN", "NAME PSE AGN", or an over that ends in "PSE NAME" / "AGN NAME"
@@ -662,6 +681,7 @@ export function copyThrough(o: Over, snr: number): Over {
   return { ...o, lost, name: lost.includes('name') ? undefined : o.name, rst: lost.includes('rst') ? undefined : o.rst, qth: lost.includes('qth') ? undefined : o.qth }
 }
 
+// in a CWT, sent and rcvd hold the numbers (or state, province, prefix) instead of reports
 export type LogFields = { call: string; sent: string; rcvd: string; name: string; qth: string; park?: string } // park: theirs, when you hunt them
 /** What really happened: what they sent you (rcvd), what they copied from you (sent), and whether they logged you. */
 export type Qso = LogFields & { status: 'open' | 'logged' | 'abandoned'; wpm?: number; you?: string } // wpm: their speed when the QSO started; you: your call as they logged it

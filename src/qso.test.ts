@@ -229,3 +229,43 @@ test('qso: they missed your QTH, and a bare answer is not taken for your name', 
   assert.match(sent[3], /TNX FER QSO OM/)
   assert.equal(log[0].status, 'logged')
 })
+
+const CWT = Date.UTC(2026, 11, 30, 13, 30) // a Wednesday
+
+test('cwt: you answer a CQ, with no DE, report or K', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: CWT })
+  const { s, sent, log, friends, cwtRunner } = setup(t, ['VK4ALE', 'NR?', 'JONO', 'VK4 VK4'])
+  await cwtRunner(s)
+  const nr = log[0].rcvd
+  assert.match(nr, /^\d+$/)
+  assert.match(sent[0], /CWT.* W1ABC/)
+  assert.deepEqual(sent.slice(1, 4), [`VK4ALE BOB ${nr}`, `NR ${nr} ${nr} BK`, 'NR?'])
+  assert.match(sent[4], /TU.* W1ABC/)
+  assert.deepEqual(log, [{ call: 'W1ABC', sent: 'VK4', rcvd: nr, name: 'BOB', qth: '', status: 'logged', wpm: 30, you: 'VK4ALE' }])
+  assert.deepEqual([friends[0].name, friends[0].op.wpm], ['JONO', 20]) // remembered at their everyday speed
+})
+
+test('cwt: you run, they call you', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: CWT })
+  const { s, sent, log, hunter } = setup(t, ['W1ABC JONO 1234', 'AGN?'])
+  await hunter(s, true)
+  assert.match(sent[0], /W1ABC/)
+  assert.match(sent[1], new RegExp(`BOB ${log[0].rcvd}$`))
+  assert.equal(sent[2], sent[1])
+  assert.deepEqual([log[0].sent, log[0].name, log[0].status], ['1234', 'BOB', 'logged'])
+})
+
+test('cwt: a corrected call, silence, and the end of the hour', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: CWT })
+  const fixed = setup(t, ['VK4ALF', 'DE VK4ALE', 'JONO 1234'])
+  await fixed.cwtRunner(fixed.s)
+  assert.equal(fixed.sent[2], fixed.sent[1].replace('VK4ALF', 'VK4ALE'))
+  assert.equal(fixed.log[0].you, 'VK4ALE')
+  const gone = setup(t, ['VK4ALE', null, null])
+  await gone.cwtRunner(gone.s)
+  assert.equal(gone.log[0].status, 'abandoned')
+  t.mock.timers.setTime(CWT + 1800e3)
+  const over = setup(t, [])
+  await over.cwtRunner(over.s)
+  assert.deepEqual(over.sent, [])
+})

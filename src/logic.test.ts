@@ -423,3 +423,41 @@ test('scales: score is 10 × WPM × accuracy', () => {
   assert.equal(rate({ ...run, redos: text.split(' ').length }).score, 100) // every group sent twice
   assert.equal(rate({ ...run, secs: run.secs * 2 }).score, 100)
 })
+
+test('cwt: on at the right hours and bands only', async () => {
+  const { BANDS, cwtRange } = await import('./propagation.ts')
+  const band = (n: string) => BANDS.find(b => b.name === n)!
+  const on: string[] = []
+  for (let h = 0; h < 7 * 24; h++) {
+    const d = new Date(Date.UTC(2026, 11, 27, h, 59)) // from a Sunday
+    if (cwtRange(band('40m'), d)) on.push(d.toISOString().slice(8, 13))
+    for (const n of ['30m', '17m', '12m']) assert.equal(cwtRange(band(n), d), undefined)
+  }
+  assert.deepEqual(on, ['30T13', '30T19', '31T03', '31T07'])
+  const d = new Date(Date.UTC(2026, 11, 30, 13))
+  assert.deepEqual(cwtRange(band('40m'), d), [7_028_000, 7_045_000])
+  assert.deepEqual(cwtRange(band('160m'), d), [1_828_000, 1_839_500])
+})
+
+test('cwt: your exchange', async () => {
+  const { cwtExchange, parseOver } = await import('./ops.ts')
+  const read = (t: string, name?: string) => Object.values(cwtExchange(parseOver(t).text, name))
+  for (const [t, name, nr] of [
+    ['JONO 1234', 'JONO', '1234'], ['W1ABC TU JONO VK4 K', 'JONO', 'VK4'], ['GM JONO JONO 12T4 12T4', 'JONO', '12T4'], ['BOB GA', 'BOB', 'GA'],
+    ['R W1ABC DE VK4ALE AL CWA', 'AL', 'CWA'], ['BOB DE K', 'BOB', 'DE'], ['JONO', 'JONO', undefined], ['1234 1234', undefined, '1234'], ['DE VK4ALE VK4ALE', undefined, undefined],
+  ]) assert.deepEqual(read(t!), [name, nr], t)
+  assert.deepEqual(read('MA MA', 'BOB'), ['BOB', 'MA'])
+  assert.deepEqual(parseOver('NR?').asks, ['nr'])
+})
+
+test('overs: contest pace needs no K', async t => {
+  const { trackOvers } = await import('./band.ts')
+  const { keyerBus } = await import('./keyer.ts')
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const done: string[] = []
+  const stop = trackOvers(() => {}, o => done.push(o), () => true)
+  for (const c of 'VK4ALE') keyerBus.dispatchEvent(new CustomEvent('char', { detail: c }))
+  t.mock.timers.tick(2500)
+  stop()
+  assert.deepEqual(done, ['VK4ALE'])
+})

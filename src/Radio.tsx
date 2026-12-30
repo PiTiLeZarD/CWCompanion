@@ -7,7 +7,7 @@ import { gridToLatLon, latLonToGrid } from './geo.ts'
 import { keyerBus } from './keyer.ts'
 import { Menu, PickMenu } from './Menu.tsx'
 import Prosigns from './Prosigns.tsx'
-import { BANDS, DEFAULT_SOLAR, fetchSolar, type BandPlan } from './propagation.ts'
+import { BANDS, cwtRange, DEFAULT_SOLAR, fetchSolar, type BandPlan } from './propagation.ts'
 import { traceText } from './trace.ts'
 
 const WF_W = 600 // canvas px across the band: under the page width, so scaling never drops a signal's column
@@ -124,6 +124,8 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
   const hang = cfg.qskMs / 1000
   const [solar, setSolar] = useState(DEFAULT_SOLAR)
   const [utc, setUtc] = useState(() => new Date())
+  const cwt = cwtRange(plan, utc)
+  const inCwt = !!cwt && vfo >= cwt[0] && vfo <= cwt[1]
   const [tx, setTx] = useState('')
   const [rxText, setRxText] = useState('')
   const [copied, setCopied] = useState(false)
@@ -148,11 +150,11 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
   const scope = useRef<HTMLCanvasElement>(null)
   const meterBar = useRef<HTMLDivElement>(null)
   const meterText = useRef<HTMLSpanElement>(null)
-  const live = useRef({ step, plan, rit, decoder: cfg.decoder })
+  const live = useRef({ step, plan, rit, decoder: cfg.decoder, inCwt })
   const vfoMemory = useRef<Record<string, number>>({})
 
   useEffect(() => {
-    live.current = { step, plan, rit, decoder: cfg.decoder }
+    live.current = { step, plan, rit, decoder: cfg.decoder, inCwt }
     world.current.watts = cfg.watts
     world.current.solar = solar
     localStorage.setItem('radio', JSON.stringify({ ...cfg, width, step }))
@@ -251,7 +253,7 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
       band.current?.txKey(t0, t1)
     }
     keyerBus.addEventListener('tx', onTx)
-    const untrack = trackOvers(setTx, over => band.current?.userOver(over))
+    const untrack = trackOvers(setTx, over => band.current?.userOver(over), () => live.current.inCwt)
     return () => {
       keyerBus.removeEventListener('tx', onTx)
       untrack()
@@ -385,6 +387,7 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
         </Menu>
         <span className="solar">
           SFI {solar.sfi} · K {solar.k} ({solar.source}) · {utc.toISOString().slice(11, 16)} UTC
+          {cwt && ` · CWT on now, ${cwt.map(f => (f / 1000).toFixed(0)).join('–')} kHz`}
           {!gridToLatLon(cfg.grid) && ` · set your grid (using ${FALLBACK_GRID})`}
         </span>
       </div>
@@ -452,6 +455,12 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
             <p>
               Missed something? Ask for just that: NAME?, QTH?, RST?, RIG?, ANT?, PWR?, WX? or CALL?. AGN? or PSE RPT repeats the whole over. Most ops come down to your speed; QRS slows them
               further. When you're weak they miss things too, so send your report and name twice. They can ask you to slow down (PSE QRS) or repeat your call (VK4?) too.
+            </p>
+            <h2>CWT</h2>
+            <p>
+              The weekly CWops tests run for an hour from 1300 and 1900 UTC on Wednesday, and 0300 and 0700 UTC on Thursday, 28 to 45 kHz up from the band edge on 160, 80, 40, 20, 15
+              and 10 m. Answer a CQ CWT with just your call, or call CQ CWT yourself. You swap names and CWops numbers (JONO 1234); not a member, send your state, province or country
+              prefix instead. Log the numbers under Sent and Rcvd. No K needed there: a short pause hands over.
             </p>
             <h2>Something odd?</h2>
             <p>
@@ -553,7 +562,7 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
             <input
               value={entry[k] ?? ''}
               size={k === 'call' || k === 'qth' || k === 'park' ? 9 : k === 'name' ? 7 : 4}
-              placeholder={k === 'sent' || k === 'rcvd' ? '599' : ''}
+              placeholder={k === 'sent' || k === 'rcvd' ? (inCwt ? 'NR' : '599') : ''}
               onChange={e => setEntry({ ...entry, [k]: e.target.value })}
             />
           </label>

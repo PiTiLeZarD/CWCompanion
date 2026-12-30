@@ -26,6 +26,7 @@ One fixed population, about 3 million ops worldwide, each with their own behavio
 ## Radio: step 5, contests
 
 - [ ] Contest weekend mode: crowded bands, fast running stations, `TEST` CQs.
+- [ ] CWT: score (QSOs × different calls) and dupes, and non-members who send their state or prefix instead of a number.
 - [ ] Exchanges per contest type (e.g. serial numbers, zones, state/section).
 - [ ] Run (CQ) and search-and-pounce, dupes, score/multipliers.
 - [ ] Contest-speed stations (28–35 WPM), cut numbers (`5NN`, `T` for 0).
