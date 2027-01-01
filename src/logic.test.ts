@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { recentAccuracy, score } from './score.ts'
 import { MORSE, decode, gapUnitSec, showProsigns, timeline, unitSec } from './morse.ts'
-import { RIGS } from './rigs.ts'
+import { nudge, RIGS } from './rigs.ts'
 import { rate, runScale, SCALES } from './scales.ts'
 import { filterGain, passCenter, sUnits, tuneReach } from './band.ts'
 
@@ -473,4 +473,10 @@ test('rig meters: every scale starts at 0, only goes up, and stays on the meter'
   assert.equal(RIGS['IC-7100'].sPos(-73) * 120, 63)
   assert.equal(RIGS['FT-891'].sPos(-73) * 99, 51)
   assert.equal(RIGS['FT-891'].sPos(-121) * 99, 3)
+  assert.equal(RIGS.KX2.sPos(-73) * 21, 9)
+  assert.equal(RIGS.KX2.poPos(5) * 21, 5)
+})
+
+test('nudge: along the list, stopping at the ends', () => {
+  assert.deepEqual([nudge([1, 5, 10], 5, 1), nudge([1, 5, 10], 5, -4), nudge([1, 5, 10], 10, 1)], [10, 1, 10])
 })

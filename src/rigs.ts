@@ -7,6 +7,9 @@ const scale = (full: number, ...marks: [value: number, dot: number][]) => (v: nu
 }
 const S = (n: number) => -73 + (n - 9) * 6 // dBm at S1 to S9
 
+/** The value n places further along a list of choices, stopping at its ends. */
+export const nudge = <T,>(list: T[], v: T, n: number) => list[Math.min(list.length - 1, Math.max(0, list.indexOf(v) + n))]
+
 /** A rig's names for the same controls, and how its meter moves. How it looks is in index.css, under its class; its own screen, if it has one, in Faces.tsx. */
 export type Rig = {
   css: string
@@ -39,6 +42,10 @@ export const RIGS: Record<string, Rig> = {
     sPos: scale(99, [S(0), 0], [S(1), 3], [S(9), 51], [S(9) + 60, 87]),
     poPos: scale(99, [0, 0], [100, 99]),
   },
-  KX2: { css: 'mono kx2', scope: false, band: 'BAND', filter: 'FIL', power: 'PWR', af: 'AF', tune: ['Auto', 'SPOT'], rit: 'RIT', ...wide },
+  KX2: {
+    css: 'mono kx2', scope: false, band: 'BAND', filter: 'FIL', power: 'PWR', af: 'AF', tune: ['Auto', 'SPOT'], rit: 'RIT',
+    sPos: scale(21, [S(0), 0], [S(1), 1], [S(9), 9], [S(9) + 60, 21]), // in bars: one per S unit, then one per 5 dB
+    poPos: scale(21, [0, 0], [12, 12]), // one bar per watt, starting at the tenth
+  },
   QMX: { css: 'mono qmx', scope: false, band: 'Band', filter: 'CW passband', power: 'Power', af: 'Volume', tune: ['Auto', 'Tune'], rit: 'RIT', ...wide },
 }

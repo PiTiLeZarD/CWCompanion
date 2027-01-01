@@ -11,15 +11,33 @@ from fontTools.pens.ttGlyphPen import TTGlyphPen
 OUT = pathlib.Path(__file__).parent.parent / 'src/fonts'
 DOT = 100
 
-def build(name, glyphs, height, descent=0, dot=DOT):
-    """glyphs: {char: (rows of booleans, advance in dots)}. dot < 100 leaves a gap between dots."""
+def save(name, glyphs, height, descent=0):
+    """glyphs: {char: (list of polygons, advance)}, in units, y up from the baseline."""
     names = {c: f'u{ord(c):04X}' for c in glyphs}
-    fb = FontBuilder((height + descent) * DOT, isTTF=True)
+    fb = FontBuilder(height + descent, isTTF=True)
     fb.setupGlyphOrder(['.notdef', *names.values()])
     fb.setupCharacterMap({ord(c): n for c, n in names.items()})
     outlines, metrics = {'.notdef': TTGlyphPen(None).glyph()}, {'.notdef': (0, 0)}
-    for c, (rows, advance) in glyphs.items():
+    for c, (polygons, advance) in glyphs.items():
         pen = TTGlyphPen(None)
+        for first, *rest in polygons:
+            pen.moveTo(first)
+            for p in rest: pen.lineTo(p)
+            pen.closePath()
+        outlines[names[c]] = pen.glyph()
+        metrics[names[c]] = (advance, min((x for p in polygons for x, _ in p), default=0)) # the left edge, or it would be shifted to 0
+    fb.setupGlyf(outlines)
+    fb.setupHorizontalMetrics(metrics)
+    fb.setupHorizontalHeader(ascent=height, descent=-descent)
+    fb.setupNameTable({'familyName': name, 'styleName': 'Regular'})
+    fb.setupOS2(sTypoAscender=height, sTypoDescender=-descent, sTypoLineGap=0, usWinAscent=height, usWinDescent=descent)
+    fb.setupPost()
+    fb.font.flavor = 'woff2'
+    fb.save(OUT / f'{name}.woff2')
+
+def build(name, glyphs, height, descent=0, dot=DOT):
+    """glyphs: {char: (rows of booleans, advance in dots)}. dot < 100 leaves a gap between dots."""
+    def polygons(rows):
         for y, row in enumerate(rows):
             x = 0
             while x < len(row):
@@ -28,18 +46,9 @@ def build(name, glyphs, height, descent=0, dot=DOT):
                     while dot == DOT and end < len(row) and row[end]:
                         end += 1
                     x0, x1, top = x * DOT, (end - 1) * DOT + dot, (height - y) * DOT
-                    pen.moveTo((x0, top)); pen.lineTo((x1, top)); pen.lineTo((x1, top - dot)); pen.lineTo((x0, top - dot)); pen.closePath()
+                    yield [(x0, top), (x1, top), (x1, top - dot), (x0, top - dot)]
                 x = end
-        outlines[names[c]] = pen.glyph()
-        metrics[names[c]] = (advance * DOT, min((r.index(1) for r in map(list, rows) if any(r)), default=0) * DOT) # left edge, or it would be shifted to 0
-    fb.setupGlyf(outlines)
-    fb.setupHorizontalMetrics(metrics)
-    fb.setupHorizontalHeader(ascent=height * DOT, descent=-descent * DOT)
-    fb.setupNameTable({'familyName': name, 'styleName': 'Regular'})
-    fb.setupOS2(sTypoAscender=height * DOT, sTypoDescender=-descent * DOT, sTypoLineGap=0, usWinAscent=height * DOT, usWinDescent=descent * DOT)
-    fb.setupPost()
-    fb.font.flavor = 'woff2'
-    fb.save(OUT / f'{name}.woff2')
+    save(name, {c: (list(polygons(rows)), advance * DOT) for c, (rows, advance) in glyphs.items()}, height * DOT, descent * DOT)
 
 # 5x7 characters, the usual character-LCD shapes: five columns each, top dot in the lowest bit
 CHARS = {
@@ -123,3 +132,42 @@ icom = {c: (pen(p, W, H, K), 24) for c, p in ICOM.items()}
 icom['.'] = ([[0] * 6] * 24 + [[0] + [1] * 5] * 5, 9)
 icom['o'] = (pen([(5, ring(2.25, 14.75, 2.25, 17.75))], 17, 20, 4.5, top=9), 18) # the small last zero
 build('ic7100', icom, H)
+
+def segments(name, w, h, shapes, chars, advance, dot):
+    """Segment LCD. shapes: the top-left segments, in a w x h box with y down; the others are their mirror images. Leans right like the real one."""
+    flip = {'x': lambda p: [(w - x, y) for x, y in p], 'y': lambda p: [(x, h - y) for x, y in p]}
+    def shape(seg):
+        base, mirrors = MIRRORS.get(seg, (seg, ''))
+        p = shapes[base]
+        for m in mirrors: p = flip[m](p)
+        return p
+    def units(p): return [(round((x + (h - y) * 0.1) * 10), round((h - y) * 10)) for x, y in p]
+    glyphs = {c: ([units(shape(s)) for s in segs.split()], advance * 10) for c, segs in chars.items()}
+    x, size, width = dot # the point sits in the gap before the next digit
+    glyphs['.'] = ([units([(x, h - size), (x + size, h - size), (x + size, h), (x, h)])], width * 10)
+    glyphs[':'] = ([units([(x, y), (x + size, y), (x + size, y + size), (x, y + size)]) for y in (h * 0.3, h * 0.62)], width * 10)
+    save(name, glyphs, h * 10)
+
+# a to f clockwise from the top, g1 g2 the middle, then the diagonals h j k m and the uprights i l of a starburst character
+MIRRORS = {'b': ('f', 'x'), 'c': ('f', 'xy'), 'd': ('a', 'y'), 'e': ('f', 'y'), 'g2': ('g1', 'x'), 'j': ('h', 'x'), 'k': ('h', 'y'), 'm': ('h', 'xy'), 'l': ('i', 'y')}
+SEVEN = {'0': 'a b c d e f', '1': 'b c', '2': 'a b d e g', '3': 'a b c d g', '4': 'b c f g', '5': 'a c d f g', '6': 'a c d e f g', '7': 'a b c', '8': 'a b c d e f g', '9': 'a b c d f g'}
+segments('kx2-digits', 80, 118, {
+    'a': [(5, 0), (75, 0), (61, 14), (19, 14)],
+    'f': [(1, 4), (15, 18), (15, 51), (8, 57), (1, 54)],
+    'g': [(10, 59), (18, 52), (62, 52), (70, 59), (62, 66), (18, 66)],
+}, SEVEN, 100, (-17, 14, 0))
+STARBURST = {
+    **{c: s.replace('g', 'g1 g2') for c, s in SEVEN.items()},
+    'A': 'a b c e f g1 g2', 'B': 'a b c d g2 i l', 'C': 'a d e f', 'D': 'a b c d i l', 'E': 'a d e f g1 g2', 'F': 'a e f g1 g2', 'G': 'a c d e f g2',
+    'H': 'b c e f g1 g2', 'I': 'a d i l', 'J': 'b c d e', 'K': 'e f g1 j m', 'L': 'd e f', 'M': 'b c e f h j', 'N': 'b c e f h m', 'O': 'a b c d e f',
+    'P': 'a b e f g1 g2', 'Q': 'a b c d e f m', 'R': 'a b e f g1 g2 m', 'S': 'a c d f g1 g2', 'T': 'a i l', 'U': 'b c d e f', 'V': 'e f j k', 'W': 'b c e f k m',
+    'X': 'h j k m', 'Y': 'h j l', 'Z': 'a d j k', ' ': '', '-': 'g1 g2', '+': 'g1 g2 i l', '/': 'j k', '?': 'a b g2 l', '=': 'd g1 g2', '*': 'g1 g2 h i j k l m',
+    ',': 'k', ';': 'i k', "'": 'i', '"': 'f i', '!': 'i d', '…': '',
+}
+segments('kx2-text', 54, 87, {
+    'a': [(3, 0), (51, 0), (44, 7), (10, 7)],
+    'f': [(0, 3), (7, 10), (7, 39), (3.5, 42), (0, 40)],
+    'g1': [(5, 43.5), (9, 40), (22, 40), (25.5, 43.5), (22, 47), (9, 47)],
+    'h': [(9, 9), (14, 9), (21.5, 31), (21.5, 38), (17, 38), (9, 16)],
+    'i': [(23.5, 9), (30.5, 9), (30.5, 38), (27, 41.5), (23.5, 38)],
+}, STARBURST, 67, (-11, 8, 0))

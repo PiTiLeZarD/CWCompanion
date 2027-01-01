@@ -1,7 +1,7 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { now } from './audio.ts'
 import { OVER_END_MS, passCenter, sUnits, startBand, trackOvers, type Band, type QsoLog, type World } from './band.ts'
-import { Ft891, Ic7100 } from './Faces.tsx'
+import { Ft891, Ic7100, Kx2 } from './Faces.tsx'
 import type { Friend } from './friends.ts'
 import { checkQso, type Check, type LogFields, type Qso } from './ops.ts'
 import { gridToLatLon, latLonToGrid } from './geo.ts'
@@ -9,7 +9,7 @@ import { keyerBus } from './keyer.ts'
 import { Menu, PickMenu } from './Menu.tsx'
 import Prosigns from './Prosigns.tsx'
 import { BANDS, cwtRange, DEFAULT_SOLAR, fetchSolar, type BandPlan } from './propagation.ts'
-import { RIGS } from './rigs.ts'
+import { nudge, RIGS } from './rigs.ts'
 import { traceText } from './trace.ts'
 
 const WF_W = 600 // canvas px across the band: under the page width, so scaling never drops a signal's column
@@ -38,16 +38,7 @@ const clampVfo = (p: BandPlan, f: number) => Math.min(p.hi, Math.max(p.lo, Math.
 const signed = (hz: number) => `${hz > 0 ? '+' : ''}${hz} Hz`
 const load = <T,>(key: string, fallback: T): T => ({ ...fallback, ...JSON.parse(localStorage.getItem(key) ?? '{}') })
 
-// seven-segment digits: segments a to g (top, clockwise, then the middle), and which are lit for 0 to 9, a in the lowest bit
-const SEGMENTS = ['M2 1H8', 'M9 2V8', 'M9 10V16', 'M2 17H8', 'M1 10V16', 'M1 2V8', 'M2 9H8']
-const LIT = [0x3f, 0x06, 0x5b, 0x4f, 0x66, 0x6d, 0x7d, 0x07, 0x7f, 0x6f]
-const Segments = ({ digit }: { digit: number }) => (
-  <svg viewBox="0 0 10 18" aria-hidden>
-    {SEGMENTS.map((d, i) => (
-      <path key={d} d={d} opacity={(LIT[digit] >> i) & 1 ? 1 : 0.06} />
-    ))}
-  </svg>
-)
+type Knob = 'af' | 'fil' | 'pwr' | 'kyr'
 
 type LogEntry = QsoLog & { check?: Check; truth?: Qso; myPark?: string; myCall: string }
 
@@ -123,7 +114,7 @@ const LogTable = memo(function LogTable({ log, setLog }: { log: LogEntry[]; setL
 })
 
 /** `children`: the keyer's settings, shown in the CW menu with QSK and the decoder. */
-export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; wpm: number; keyer: string; children: ReactNode }) {
+export default function Radio({ pitch, wpm, turnWpm, keyer, children }: { pitch: number; wpm: number; turnWpm: (n: number) => void; keyer: string; children: ReactNode }) {
   const [cfg, setCfg] = useState(() => load('radio', { band: '40m', grid: '', watts: 5, width: 500, step: 10, decoder: false, park: '', call: '', qskMs: 700, rig: 'Standard' }))
   const rigName = cfg.rig in RIGS ? cfg.rig : 'Standard'
   const rig = RIGS[rigName]
@@ -133,6 +124,16 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
   const [width, setWidth] = useState(cfg.width)
   const [step, setStep] = useState(cfg.step)
   const [af, setAf] = useState(1)
+  const [knob, setKnob] = useState<Knob | null>(null) // what the wheel is turning instead of the VFO (KX2 only)
+  const knobs: Record<Knob, { shows: string; turn: (n: number) => void }> = {
+    af: { shows: `AF  ${Math.round((af / 3) * 100)}`, turn: n => setAf(v => Math.min(3, Math.max(0, v + n * 0.06))) },
+    fil: { shows: `BW ${(width / 1000).toFixed(2)}`, turn: n => setWidth(w => nudge(FILTERS, w, n)) },
+    pwr: { shows: `PWR ${cfg.watts}`, turn: n => setCfg(c => ({ ...c, watts: nudge(POWERS, c.watts, n) })) },
+    kyr: { shows: `WPM ${wpm}`, turn: turnWpm },
+  }
+  const turn = knob && knobs[knob].turn
+  /** For a key's menu: while it's open, the wheel turns that setting. */
+  const hold = (k: Knob) => (open: boolean) => setKnob(now => (open ? (rigName === 'KX2' ? k : null) : now === k ? null : now))
   const qsk = cfg.qskMs ? `QSK ${cfg.qskMs} ms` : 'Full QSK'
   const hang = cfg.qskMs / 1000
   const [solar, setSolar] = useState(DEFAULT_SOLAR)
@@ -163,11 +164,11 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
   const scope = useRef<HTMLCanvasElement>(null)
   const meterBar = useRef<HTMLDivElement>(null)
   const meterText = useRef<HTMLSpanElement>(null)
-  const live = useRef({ step, plan, rit, decoder: cfg.decoder, inCwt, rig })
+  const live = useRef({ step, plan, rit, decoder: cfg.decoder, inCwt, rig, turn })
   const vfoMemory = useRef<Record<string, number>>({})
 
   useEffect(() => {
-    live.current = { step, plan, rit, decoder: cfg.decoder, inCwt, rig }
+    live.current = { step, plan, rit, decoder: cfg.decoder, inCwt, rig, turn }
     world.current.watts = cfg.watts
     world.current.solar = solar
     localStorage.setItem('radio', JSON.stringify({ ...cfg, width, step }))
@@ -278,12 +279,20 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
     }
   }, [])
 
+  // the knob goes back to the VFO once you leave it alone, unless its menu is still open
+  useEffect(() => {
+    if (!knob) return
+    const id = setTimeout(() => document.querySelector('.screen .menu:popover-open') || setKnob(null), 3000)
+    return () => clearTimeout(id)
+  }, [knob, af, width, cfg.watts, wpm])
+
   // tuning: mouse wheel / trackpad over the radio, and ←/→. With RIT on they move the RIT, in steps of 10 Hz at most.
   useEffect(() => {
     let acc = 0
     const tune = (clicks: number) => {
-      const { step, plan, rit } = live.current
-      if (rit === null) setVfo(f => clampVfo(plan, f + clicks * step))
+      const { step, plan, rit, turn } = live.current
+      if (turn) turn(clicks)
+      else if (rit === null) setVfo(f => clampVfo(plan, f + clicks * step))
       else setRit(r => clampRit((r ?? 0) + clicks * 10))
     }
     const onWheel = (e: WheelEvent) => {
@@ -347,12 +356,11 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
     <span className="freq" role="group" aria-label={`${fmt(vfo)} MHz`}>
       {[...fmt(vfo)].map((c, i, all) => {
         const hz = STEP_AT[all.length - i]
-        const shown = rigName === 'KX2' && c !== '.' ? <Segments digit={+c} /> : c
-        if (!hz) return <Fragment key={i}>{shown}</Fragment>
+        if (!hz) return <Fragment key={i}>{c}</Fragment>
         const name = `Tune in ${hz < 1000 ? `${hz} Hz` : `${hz / 1000} kHz`} steps`
         return (
           <button key={hz} className={hz === step ? 'active' : ''} aria-pressed={hz === step} aria-label={name} title={name} onClick={() => setStep(hz)}>
-            {shown}
+            {c}
           </button>
         )
       })}
@@ -364,7 +372,7 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
       <span><span>{rxText ? <Prosigns text={rxText} /> : '…'}</span></span>
     </div>
   )
-  const Face = { 'IC-7100': Ic7100, 'FT-891': Ft891 }[rigName] // the others share the plain layout below
+  const Face = { 'IC-7100': Ic7100, 'FT-891': Ft891, KX2: Kx2 }[rigName] // the others share the plain layout below
 
   return (
     // a mouse click (detail > 0) lets go of the button, or its focus ring shows up once you tune with the arrows
@@ -440,9 +448,9 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
       <div className={`screen ${rig.css}`} ref={tuner}>
         <div className="softkeys">
           <PickMenu label={rig.band} value={plan.name} options={BANDS.map(b => b.name)} onPick={n => switchBand(BANDS.find(b => b.name === n)!)} />
-          <PickMenu label={rig.filter} value={width} options={FILTERS} unit=" Hz" onPick={setWidth} />
-          <PickMenu label={rig.power} value={cfg.watts} options={POWERS} unit=" W" onPick={watts => setCfg({ ...cfg, watts })} />
-          <Menu label={`${keyer} · ${qsk}`} value={`${wpm} WPM · ${pitch} Hz`}>
+          <PickMenu label={rig.filter} value={width} options={FILTERS} unit=" Hz" onPick={setWidth} onToggle={hold('fil')} />
+          <PickMenu label={rig.power} value={cfg.watts} options={POWERS} unit=" W" onPick={watts => setCfg({ ...cfg, watts })} onToggle={hold('pwr')} />
+          <Menu label={`${keyer} · ${qsk}`} value={`${wpm} WPM · ${pitch} Hz`} onToggle={hold('kyr')}>
             <div className="settings">
               {children}
               <label>
@@ -455,7 +463,7 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
               RX decoder {cfg.decoder ? 'on' : 'off'}
             </button>
           </Menu>
-          <Menu label={rig.af} value={`${Math.round((af / 3) * 100)}%`}>
+          <Menu label={rig.af} value={`${Math.round((af / 3) * 100)}%`} onToggle={hold('af')}>
             <input type="range" min={0} max={3} step={0.05} value={af} aria-label="AF gain" onChange={e => setAf(+e.target.value)} />
           </Menu>
           <button
@@ -488,6 +496,12 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
               reaches as far as your filter, and at least 150 Hz either side: {rig.scope ? 'click' : 'tune'} closer or widen the filter if nothing happens.
             </p>
             <p>Someone answers off your frequency? Turn {rig.rit} on and tune to them: only your receiver moves. Press it again to clear it.</p>
+            {rigName === 'KX2' && (
+              <p>
+                The wheel also turns AF, FIL, PWR and the keyer speed while their menu is open. Or click the filter graph, the RF scale or CW on the display, then turn: it goes back to tuning
+                after 3 seconds. Click the lower line to show decoded text.
+              </p>
+            )}
             <h2>Your key</h2>
             <p>
               Plug your paddle or straight key into a VBand-style USB adapter. It works like a keyboard: Left Ctrl is dit, Right Ctrl is dah, and a straight key can use either. No
@@ -529,7 +543,18 @@ export default function Radio({ pitch, wpm, keyer, children }: { pitch: number; 
         </div>
         <div className="lcd">
           {Face ? (
-            <Face freq={freq} rx={rx} bar={meterBar} width={width} rit={rit} utc={utc} />
+            <Face
+              freq={freq}
+              rx={rx}
+              bar={meterBar}
+              width={width}
+              rit={rit}
+              utc={utc}
+              fullQsk={!cfg.qskMs}
+              knob={knob && knobs[knob].shows}
+              onKnob={k => setKnob(now => (now === k ? null : k))}
+              onText={() => setCfg({ ...cfg, decoder: !cfg.decoder })}
+            />
           ) : (
             <div className="face">
               <div className="display">

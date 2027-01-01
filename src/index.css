@@ -137,7 +137,7 @@ header .links a:hover { opacity: 1; }
 /* Rig styles: same controls, laid out and coloured like the real thing. Keys go under the display. */
 :is(.ic7300, .mono) { display: flex; flex-direction: column; gap: 0.75rem; }
 :is(.ic7300, .mono) .softkeys { order: 1; }
-:is(.ic7300, .mono) > .tx { order: 2; margin: 0; padding-top: 0; border: none; }
+:is(.ic7300, .mono) > .lcd + .tx { order: 2; margin: 0; padding-top: 0; border: none; }
 .mono .lcd :is(.freq, .tx, .tx span) { color: inherit; }
 .mono .freq button.active::before { color: inherit; }
 .mono .unit { display: none; }
@@ -156,16 +156,31 @@ header .links a:hover { opacity: 1; }
 .ic7300 .menu { position-area: top span-right; margin: 0 0 0.3rem; } /* the keys sit low on the page: more room above */
 
 .kx2 { background: #2b2c2e; }
-.kx2 .lcd { padding: 0.75rem 1rem; background: radial-gradient(#ffc02e, #f0a015); color: #1c1200; border: 6px solid #111; border-radius: 4px; }
-.kx2 .face { flex-direction: row-reverse; padding: 0; }
-.kx2 .display .freq { white-space: nowrap; font: 700 min(3.6rem, 13vw)/1 system-ui, sans-serif; letter-spacing: 0; padding-top: 0.9rem; }
-.kx2 .freq svg { height: 0.95em; margin-right: 0.08em; vertical-align: baseline; fill: none; stroke: currentColor; stroke-width: 1.7; transform: skewX(-5deg); }
-.kx2 .freq button.active::before { top: -1rem; }
-.kx2 .smeter { font-weight: 700; }
-.kx2 .smeter .scale { opacity: 1; }
-.kx2 .meter-track { background: #1c120014; border-radius: 0; mask: repeating-linear-gradient(90deg, #000 0 5px, #0000 0 7px); }
-.kx2 .smeter .bar { background: #1c1200; }
-.kx2 .lcd .tx { min-height: 1.5em; font-size: 1.5rem; font-weight: 700; }
+/* laid out in the units of its face in Faces.tsx, 1515 across */
+.kx2 .lcd { position: relative; container-type: inline-size; aspect-ratio: 1515 / 380; background: radial-gradient(#ffb52e, #f29a12); color: #241000; border: 6px solid #111; border-radius: 4px; }
+.kx2 .lcd > * { --u: calc(100cqw / 1515); position: absolute; }
+.kx2 .lcd svg { inset: 0; fill: currentColor; font: 600 29px Arial, Helvetica, sans-serif; text-anchor: middle; }
+.kx2 .lcd svg :is(.lines, rect) { fill: none; stroke: currentColor; stroke-width: 4; }
+.kx2 .lcd svg .glass { fill: none; stroke: #f8a71f; stroke-width: 3; }
+.kx2 .lcd .freq { top: calc(46 * var(--u)); right: calc(280 * var(--u)); font: calc(118 * var(--u))/1 'KX2 digits'; letter-spacing: 0; white-space: nowrap; }
+.kx2 .freq button { line-height: 1; }
+.kx2 .freq button[aria-label*='500'] { margin-left: calc(-22 * var(--u)); padding-left: calc(22 * var(--u)); } /* the point has no width of its own: it sits in the gap between digits */
+.kx2 .freq button.active::before { top: calc(-34 * var(--u)); font: calc(30 * var(--u))/1 Arial, sans-serif; left: calc(20 * var(--u)); }
+.kx2 .meter { left: calc(61 * var(--u)); top: calc(130 * var(--u)); width: calc(411.6 * var(--u)); height: calc(38 * var(--u));
+  /* nine short bars up to S9, twelve tall ones above */
+  mask: repeating-linear-gradient(90deg, #000 0 calc(13 * var(--u)), #0000 0 calc(19.6 * var(--u))) 0 50% / calc(176.4 * var(--u)) 72% no-repeat, repeating-linear-gradient(90deg, #000 0 calc(13 * var(--u)), #0000 0 calc(19.6 * var(--u))) calc(176.4 * var(--u)) 0 / calc(235.2 * var(--u)) 100% no-repeat; }
+.kx2 .meter .bar { height: 100%; width: calc(round(var(--level, 0) * 21, 1) * 19.6 * var(--u) - 3 * var(--u)); background: currentColor; } /* stops in the gap after the last bar */
+.kx2 .meter .bar.po { margin-left: calc(176.4 * var(--u)); }
+.kx2 .vfo-b { left: calc(841 * var(--u)); top: calc(244 * var(--u)); width: calc(469 * var(--u)); /* seven characters */ display: flex; justify-content: flex-end; font: calc(87 * var(--u))/1 'KX2 text'; white-space: pre; }
+.kx2 .vfo-b :is(.tx, .tx span) { font: inherit; }
+.kx2 .vfo-b .tx { flex: 1; min-width: 0; }
+.kx2 .vfo-b .prosign { text-decoration-thickness: calc(6 * var(--u)); }
+.kx2 .touch { padding: 0; border: none; }
+.kx2 .touch:hover { background: #2410001a; }
+.kx2 .fil { left: calc(100 * var(--u)); top: calc(250 * var(--u)); width: calc(336 * var(--u)); height: calc(104 * var(--u)); }
+.kx2 .pwr { left: calc(225 * var(--u)); top: calc(172 * var(--u)); width: calc(250 * var(--u)); height: calc(64 * var(--u)); }
+.kx2 .kyr { left: calc(1390 * var(--u)); top: calc(105 * var(--u)); width: calc(85 * var(--u)); height: calc(60 * var(--u)); }
+.kx2 .text { left: calc(822 * var(--u)); top: calc(234 * var(--u)); width: calc(495 * var(--u)); height: calc(108 * var(--u)); }
 .kx2 .softkey:not(.on) { background: #55585c; border-color: #111; color: #ffe14a; }
 :is(.ic7300, .kx2) .softkey { border-radius: 3px; }
 .kx2 .softkey small { color: #fff; opacity: 1; }
@@ -174,6 +189,8 @@ header .links a:hover { opacity: 1; }
 @font-face { font-family: 'LCD dots'; src: url('./fonts/lcd-dots.woff2'); }
 @font-face { font-family: 'LCD pixels'; src: url('./fonts/lcd-pixels.woff2'); }
 @font-face { font-family: 'LCD tiny'; src: url('./fonts/lcd-tiny.woff2'); }
+@font-face { font-family: 'KX2 digits'; src: url('./fonts/kx2-digits.woff2'); }
+@font-face { font-family: 'KX2 text'; src: url('./fonts/kx2-text.woff2'); }
 @font-face { font-family: 'IC-7100 digits'; src: url('./fonts/ic7100.woff2'); }
 @font-face { font-family: 'FT-891 digits'; src: url('./fonts/ft891.woff2'); }
 :is(.ic7100, .ft891) .lcd { align-self: center; box-sizing: content-box; border: 6px solid #000; border-radius: 6px; background: var(--glass); color: var(--ink); font: calc(8 * var(--px))/1 'LCD pixels', var(--mono); white-space: pre; }

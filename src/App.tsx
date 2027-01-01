@@ -44,6 +44,9 @@ export default function App() {
         min={min}
         max={max}
         defaultValue={s[k]}
+        ref={el => {
+          if (el && el !== document.activeElement) el.value = `${s[k]}` // the radio's knob can change it too
+        }}
         onChange={e => {
           const v = +e.target.value // only commit valid values; WPM 0 would divide by zero
           if (v >= min && v <= max) setS({ ...s, [k]: v })
@@ -86,7 +89,7 @@ export default function App() {
       {mode !== 'Radio' && <section className="settings">{settings}</section>}
 
       {mode === 'Radio' ? (
-        <Radio pitch={s.freq} wpm={s.wpm} keyer={KEYERS[s.keyer]}>
+        <Radio pitch={s.freq} wpm={s.wpm} turnWpm={n => setS(s => ({ ...s, wpm: Math.min(60, Math.max(5, s.wpm + n)) }))} keyer={KEYERS[s.keyer]}>
           {settings}
         </Radio>
       ) : mode === 'Keyer' ? (
