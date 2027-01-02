@@ -89,7 +89,7 @@ export default function App() {
       {mode !== 'Radio' && <section className="settings">{settings}</section>}
 
       {mode === 'Radio' ? (
-        <Radio pitch={s.freq} wpm={s.wpm} turnWpm={n => setS(s => ({ ...s, wpm: Math.min(60, Math.max(5, s.wpm + n)) }))} keyer={KEYERS[s.keyer]}>
+        <Radio pitch={s.freq} wpm={s.wpm} turnWpm={n => setS(s => ({ ...s, wpm: Math.min(60, Math.max(5, s.wpm + n)) }))} turnPitch={n => setS(s => ({ ...s, freq: Math.min(900, Math.max(300, s.freq + n * 10)) }))} keyer={KEYERS[s.keyer]}>
           {settings}
         </Radio>
       ) : mode === 'Keyer' ? (

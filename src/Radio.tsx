@@ -1,7 +1,7 @@
 import { Fragment, memo, useEffect, useMemo, useRef, useState, type Dispatch, type ReactNode, type SetStateAction } from 'react'
 import { now } from './audio.ts'
 import { OVER_END_MS, passCenter, sUnits, startBand, trackOvers, type Band, type QsoLog, type World } from './band.ts'
-import { Ft891, Ic7100, Kx2 } from './Faces.tsx'
+import { Ft891, Ic7100, Ic7300, Kx2, ScopeBar, ScopeKeys, type Knob } from './Faces.tsx'
 import type { Friend } from './friends.ts'
 import { checkQso, type Check, type LogFields, type Qso } from './ops.ts'
 import { gridToLatLon, latLonToGrid } from './geo.ts'
@@ -12,7 +12,7 @@ import { BANDS, cwtRange, DEFAULT_SOLAR, fetchSolar, type BandPlan } from './pro
 import { nudge, RIGS } from './rigs.ts'
 import { traceText } from './trace.ts'
 
-const WF_W = 600 // canvas px across the band: under the page width, so scaling never drops a signal's column
+const WF_W = 600 // canvas px across the scope: under the page width, so scaling never drops a signal's column
 const WF_H = 160
 const SCOPE_H = 160 // drawn at twice its CSS height, and twice WF_W across, for a sharp line
 const ROW_SEC = 0.04 // one waterfall row every 40 ms
@@ -23,11 +23,13 @@ const RIT_MAX = 500 // Hz either side
 const FALLBACK_GRID = 'FN31PR'
 
 // waterfall colours by dB above the noise floor: black, blue, cyan, yellow, red
-const STOPS = [[0, 0, 8], [20, 40, 140], [30, 160, 230], [250, 230, 60], [255, 60, 30]]
-const PALETTE = Array.from({ length: 256 }, (_, i) => {
-  const x = (i / 255) * (STOPS.length - 1), k = Math.min(STOPS.length - 2, Math.floor(x)), f = x - k
-  return STOPS[k].map((a, j) => Math.round(a + (STOPS[k + 1][j] - a) * f))
+const palette = (stops: number[][]) => Array.from({ length: 256 }, (_, i) => {
+  const x = (i / 255) * (stops.length - 1), k = Math.min(stops.length - 2, Math.floor(x)), f = x - k
+  return stops[k].map((a, j) => Math.round(a + (stops[k + 1][j] - a) * f))
 })
+const PALETTE = palette([[0, 0, 8], [20, 40, 140], [30, 160, 230], [250, 230, 60], [255, 60, 30]])
+const ICOM_PALETTE = palette([[34, 66, 150], [52, 100, 186], [150, 215, 245], [195, 225, 60], [255, 70, 30]])
+const SPANS = [2_500, 5_000, 10_000, 25_000, 50_000] // Hz either side of the VFO, on the IC-7300
 
 const fmt = (f: number) => {
   const khz = f / 1000
@@ -37,8 +39,6 @@ const clampRit = (hz: number) => Math.min(RIT_MAX, Math.max(-RIT_MAX, hz))
 const clampVfo = (p: BandPlan, f: number) => Math.min(p.hi, Math.max(p.lo, Math.round(f / 10) * 10))
 const signed = (hz: number) => `${hz > 0 ? '+' : ''}${hz} Hz`
 const load = <T,>(key: string, fallback: T): T => ({ ...fallback, ...JSON.parse(localStorage.getItem(key) ?? '{}') })
-
-type Knob = 'af' | 'fil' | 'pwr' | 'kyr'
 
 type LogEntry = QsoLog & { check?: Check; truth?: Qso; myPark?: string; myCall: string }
 
@@ -114,8 +114,8 @@ const LogTable = memo(function LogTable({ log, setLog }: { log: LogEntry[]; setL
 })
 
 /** `children`: the keyer's settings, shown in the CW menu with QSK and the decoder. */
-export default function Radio({ pitch, wpm, turnWpm, keyer, children }: { pitch: number; wpm: number; turnWpm: (n: number) => void; keyer: string; children: ReactNode }) {
-  const [cfg, setCfg] = useState(() => load('radio', { band: '40m', grid: '', watts: 5, width: 500, step: 10, decoder: false, park: '', call: '', qskMs: 700, rig: 'Standard' }))
+export default function Radio({ pitch, wpm, turnWpm, turnPitch, keyer, children }: { pitch: number; wpm: number; turnWpm: (n: number) => void; turnPitch: (n: number) => void; keyer: string; children: ReactNode }) {
+  const [cfg, setCfg] = useState(() => load('radio', { band: '40m', grid: '', watts: 5, width: 500, step: 10, decoder: false, park: '', call: '', qskMs: 700, rig: 'Standard', fixed: false, span: 25_000, expanded: true }))
   const rigName = cfg.rig in RIGS ? cfg.rig : 'Standard'
   const rig = RIGS[rigName]
   const plan = BANDS.find(b => b.name === cfg.band) ?? BANDS[2]
@@ -124,16 +124,17 @@ export default function Radio({ pitch, wpm, turnWpm, keyer, children }: { pitch:
   const [width, setWidth] = useState(cfg.width)
   const [step, setStep] = useState(cfg.step)
   const [af, setAf] = useState(1)
-  const [knob, setKnob] = useState<Knob | null>(null) // what the wheel is turning instead of the VFO (KX2 only)
+  const [knob, setKnob] = useState<Knob | null>(null) // what the wheel is turning instead of the VFO (KX2 and IC-7300)
   const knobs: Record<Knob, { shows: string; turn: (n: number) => void }> = {
     af: { shows: `AF  ${Math.round((af / 3) * 100)}`, turn: n => setAf(v => Math.min(3, Math.max(0, v + n * 0.06))) },
     fil: { shows: `BW ${(width / 1000).toFixed(2)}`, turn: n => setWidth(w => nudge(FILTERS, w, n)) },
     pwr: { shows: `PWR ${cfg.watts}`, turn: n => setCfg(c => ({ ...c, watts: nudge(POWERS, c.watts, n) })) },
     kyr: { shows: `WPM ${wpm}`, turn: turnWpm },
+    pitch: { shows: `PIT ${pitch}`, turn: turnPitch },
   }
   const turn = knob && knobs[knob].turn
   /** For a key's menu: while it's open, the wheel turns that setting. */
-  const hold = (k: Knob) => (open: boolean) => setKnob(now => (open ? (rigName === 'KX2' ? k : null) : now === k ? null : now))
+  const hold = (k: Knob) => (open: boolean) => setKnob(now => (open ? (rigName === 'KX2' || rigName === 'IC-7300' ? k : null) : now === k ? null : now))
   const qsk = cfg.qskMs ? `QSK ${cfg.qskMs} ms` : 'Full QSK'
   const hang = cfg.qskMs / 1000
   const [solar, setSolar] = useState(DEFAULT_SOLAR)
@@ -164,11 +165,15 @@ export default function Radio({ pitch, wpm, turnWpm, keyer, children }: { pitch:
   const scope = useRef<HTMLCanvasElement>(null)
   const meterBar = useRef<HTMLDivElement>(null)
   const meterText = useRef<HTMLSpanElement>(null)
-  const live = useRef({ step, plan, rit, decoder: cfg.decoder, inCwt, rig, turn })
+  // what the scope shows: the whole band, or on the IC-7300 a span around the VFO
+  const centred = rigName === 'IC-7300' && !cfg.fixed
+  const view = centred ? { lo: vfo - cfg.span, span: 2 * cfg.span } : { lo: plan.lo, span: plan.hi - plan.lo }
+  const [frozen, setFrozen] = useState(false) // the IC-7300's HOLD
+  const live = useRef({ step, plan, rit, decoder: cfg.decoder, inCwt, rig, turn, view, frozen: false })
   const vfoMemory = useRef<Record<string, number>>({})
 
   useEffect(() => {
-    live.current = { step, plan, rit, decoder: cfg.decoder, inCwt, rig, turn }
+    live.current = { step, plan, rit, decoder: cfg.decoder, inCwt, rig, turn, view, frozen: frozen && rigName === 'IC-7300' }
     world.current.watts = cfg.watts
     world.current.solar = solar
     localStorage.setItem('radio', JSON.stringify({ ...cfg, width, step }))
@@ -199,7 +204,6 @@ export default function Radio({ pitch, wpm, turnWpm, keyer, children }: { pitch:
       c => live.current.decoder && setRxText(t => (t + c).replace(/ +/g, ' ').slice(-80)),
     )
     band.current = b
-    const span = plan.hi - plan.lo
     const g = canvas.current!.getContext('2d')!
     const row = g.createImageData(WF_W, 1)
     const pow = new Float64Array(WF_W)
@@ -207,8 +211,42 @@ export default function Radio({ pitch, wpm, turnWpm, keyer, children }: { pitch:
     const css = getComputedStyle(scope.current!) // live: follows the rig without restarting the band
     sg.lineWidth = 2
     const trace = new Float64Array(WF_W) // 0..255, smoothed over time
-    g.fillStyle = '#000008'
-    g.fillRect(0, 0, WF_W, WF_H)
+    const peak = new Float64Array(WF_W) // its recent highs, for rigs that show them
+    const colours = () => (live.current.rig.css === 'ic7300' ? ICOM_PALETTE : PALETTE)
+    const blank = (x: number, w: number) => {
+      g.fillStyle = `rgb(${colours()[0]})`
+      g.fillRect(x, 0, w, WF_H)
+    }
+    blank(0, WF_W)
+    let drawn = live.current.view
+    /** Slide what's drawn so far along with the VFO, or start again when the span changes. */
+    const follow = (to: typeof drawn) => {
+      const dx = Math.round(((drawn.lo - to.lo) / to.span) * WF_W)
+      if (to.span !== drawn.span || Math.abs(dx) >= WF_W) {
+        blank(0, WF_W)
+        trace.fill(0)
+        peak.fill(0)
+        drawn = to
+      } else if (dx) {
+        g.drawImage(g.canvas, dx, 0)
+        blank(dx > 0 ? 0 : WF_W + dx, Math.abs(dx))
+        for (const a of [trace, peak]) {
+          a.copyWithin(Math.max(0, dx), Math.max(0, -dx), WF_W - Math.max(0, dx))
+          a.fill(0, dx > 0 ? 0 : WF_W + dx, dx > 0 ? dx : WF_W)
+        }
+        drawn = { lo: drawn.lo - (dx * to.span) / WF_W, span: to.span } // whole pixels only: the rest waits for the next move
+      }
+    }
+    const outline = (a: Float64Array) => {
+      sg.beginPath()
+      for (let x = 0; x < WF_W; x++) sg.lineTo(x * 2 + 1, (1 - a[x] / 255) * (SCOPE_H - 2) + 1)
+    }
+    const fillUnder = (colour: string) => {
+      sg.lineTo(WF_W * 2, SCOPE_H)
+      sg.lineTo(0, SCOPE_H)
+      sg.fillStyle = colour
+      sg.fill()
+    }
     let raf = 0
     let lastRow = now()
     let shown = -130
@@ -230,25 +268,33 @@ export default function Radio({ pitch, wpm, turnWpm, keyer, children }: { pitch:
 
       const t = now()
       if (t - lastRow < ROW_SEC) return
+      if (live.current.frozen) {
+        lastRow = t
+        return
+      }
+      follow(live.current.view)
+      const rowColours = colours()
       // same noise and signal levels the receiver hears: noise power per pixel fluctuates exponentially
-      const binDbm = b.noiseDbmHz() + 10 * Math.log10(span / WF_W)
+      const binDbm = b.noiseDbmHz() + 10 * Math.log10(drawn.span / WF_W)
       for (let x = 0; x < WF_W; x++) pow[x] = -Math.log(1 - Math.random())
-      b.paint(pow, lastRow, t, binDbm)
+      b.paint(pow, lastRow, t, binDbm, drawn)
       for (let x = 0; x < WF_W; x++) {
         const v = Math.min(255, Math.max(0, Math.round(((10 * Math.log10(pow[x]) + 6) / 45) * 255)))
-        row.data.set(PALETTE[v], x * 4)
+        row.data.set(rowColours[v], x * 4)
         row.data[x * 4 + 3] = 255
         trace[x] += (v - trace[x]) * (v > trace[x] ? 0.4 : 0.12) // quick up, slow down, so keying doesn't flicker
+        peak[x] = Math.max(trace[x], peak[x] - 0.25)
       }
       sg.clearRect(0, 0, WF_W * 2, SCOPE_H)
-      sg.beginPath()
-      for (let x = 0; x < WF_W; x++) sg.lineTo(x * 2 + 1, (1 - trace[x] / 255) * (SCOPE_H - 2) + 1)
+      const peaks = css.getPropertyValue('--peaks')
+      if (peaks) {
+        outline(peak)
+        fillUnder(peaks)
+      }
+      outline(trace)
       sg.strokeStyle = css.color
       sg.stroke()
-      sg.lineTo(WF_W * 2, SCOPE_H)
-      sg.lineTo(0, SCOPE_H)
-      sg.fillStyle = css.getPropertyValue('--fill')
-      sg.fill()
+      fillUnder(css.getPropertyValue('--fill'))
       g.drawImage(g.canvas, 0, 1)
       g.putImageData(row, 0, 0)
       lastRow = t
@@ -284,7 +330,7 @@ export default function Radio({ pitch, wpm, turnWpm, keyer, children }: { pitch:
     if (!knob) return
     const id = setTimeout(() => document.querySelector('.screen .menu:popover-open') || setKnob(null), 3000)
     return () => clearTimeout(id)
-  }, [knob, af, width, cfg.watts, wpm])
+  }, [knob, af, width, cfg.watts, wpm, pitch])
 
   // tuning: mouse wheel / trackpad over the radio, and ←/→. With RIT on they move the RIT, in steps of 10 Hz at most.
   useEffect(() => {
@@ -346,9 +392,11 @@ export default function Radio({ pitch, wpm, turnWpm, keyer, children }: { pitch:
     return n >= 10 ? `${cfg.park} activated: ${n} QSOs today` : `${cfg.park}: ${n}/10 QSOs today`
   }, [log, cfg.park, today])
 
-  const span = plan.hi - plan.lo
-  const pct = (f: number) => `${((f - plan.lo) / span) * 100}%`
-  const tickStep = span > 40_000 ? 10_000 : 5_000
+  const pct = (f: number) => `${((f - view.lo) / view.span) * 100}%`
+  const tickStep = centred ? cfg.span / 5 : view.span > 40_000 ? 10_000 : 5_000
+  const ticks: [f: number, label: string][] = centred
+    ? [-4, -3, -2, -1, 0, 1, 2, 3, 4].map(k => [vfo + k * tickStep, `${k > 0 ? '+' : ''}${(k * tickStep) / 1000}`])
+    : Array.from({ length: Math.floor(view.span / tickStep) + 1 }, (_, i) => plan.lo + i * tickStep).map(f => [f, fmt(f).slice(0, -3)])
   // where the passband sits on the band, relative to the VFO
   const passLo = vfo + (rit ?? 0) + passCenter(pitch, width) - width / 2 - pitch
 
@@ -356,6 +404,12 @@ export default function Radio({ pitch, wpm, turnWpm, keyer, children }: { pitch:
     <span className="freq" role="group" aria-label={`${fmt(vfo)} MHz`}>
       {[...fmt(vfo)].map((c, i, all) => {
         const hz = STEP_AT[all.length - i]
+        if (!hz && rigName === 'IC-7300' && i < all.indexOf('.'))
+          return (
+            <button key={i} popoverTarget="band-menu" aria-label="Choose band" title="Choose band">
+              {c}
+            </button>
+          )
         if (!hz) return <Fragment key={i}>{c}</Fragment>
         const name = `Tune in ${hz < 1000 ? `${hz} Hz` : `${hz / 1000} kHz`} steps`
         return (
@@ -372,7 +426,7 @@ export default function Radio({ pitch, wpm, turnWpm, keyer, children }: { pitch:
       <span><span>{rxText ? <Prosigns text={rxText} /> : '…'}</span></span>
     </div>
   )
-  const Face = { 'IC-7100': Ic7100, 'FT-891': Ft891, KX2: Kx2 }[rigName] // the others share the plain layout below
+  const Face = { 'IC-7100': Ic7100, 'FT-891': Ft891, KX2: Kx2, 'IC-7300': Ic7300 }[rigName] // the others share the plain layout below
 
   return (
     // a mouse click (detail > 0) lets go of the button, or its focus ring shows up once you tune with the arrows
@@ -447,7 +501,7 @@ export default function Radio({ pitch, wpm, turnWpm, keyer, children }: { pitch:
 
       <div className={`screen ${rig.css}`} ref={tuner}>
         <div className="softkeys">
-          <PickMenu label={rig.band} value={plan.name} options={BANDS.map(b => b.name)} onPick={n => switchBand(BANDS.find(b => b.name === n)!)} />
+          <PickMenu id="band-menu" label={rig.band} value={plan.name} options={BANDS.map(b => b.name)} onPick={n => switchBand(BANDS.find(b => b.name === n)!)} />
           <PickMenu label={rig.filter} value={width} options={FILTERS} unit=" Hz" onPick={setWidth} onToggle={hold('fil')} />
           <PickMenu label={rig.power} value={cfg.watts} options={POWERS} unit=" W" onPick={watts => setCfg({ ...cfg, watts })} onToggle={hold('pwr')} />
           <Menu label={`${keyer} · ${qsk}`} value={`${wpm} WPM · ${pitch} Hz`} onToggle={hold('kyr')}>
@@ -502,6 +556,13 @@ export default function Radio({ pitch, wpm, turnWpm, keyer, children }: { pitch:
                 after 3 seconds. Click the lower line to show decoded text.
               </p>
             )}
+            {rigName === 'IC-7300' && (
+              <p>
+                The display is a touch screen. The MHz digits choose the band and FIL2 the filter; the grey arrow opens the MULTI menu with power, speed and pitch. Turn the
+                wheel to change what you picked: it goes back to tuning after 3 seconds. SPAN zooms the scope, HOLD freezes it, CENT/FIX centres it on you or shows the whole band, and EXPD/SET
+                swaps the big digits for a bigger scope.
+              </p>
+            )}
             <h2>Your key</h2>
             <p>
               Plug your paddle or straight key into a VBand-style USB adapter. It works like a keyboard: Left Ctrl is dit, Right Ctrl is dah, and a straight key can use either. No
@@ -551,7 +612,13 @@ export default function Radio({ pitch, wpm, turnWpm, keyer, children }: { pitch:
               rit={rit}
               utc={utc}
               fullQsk={!cfg.qskMs}
-              knob={knob && knobs[knob].shows}
+              knob={knob}
+              shows={knob && knobs[knob].shows}
+              wheel={rit === null ? (step === 1000 ? 'kHz' : `${step}Hz`) : 'RIT'}
+              watts={cfg.watts}
+              wpm={wpm}
+              pitch={pitch}
+              expanded={cfg.expanded}
               onKnob={k => setKnob(now => (now === k ? null : k))}
               onText={() => setCfg({ ...cfg, decoder: !cfg.decoder })}
             />
@@ -587,27 +654,47 @@ export default function Radio({ pitch, wpm, turnWpm, keyer, children }: { pitch:
             </div>
           )}
 
+          {rigName === 'IC-7300' && <ScopeBar fixed={cfg.fixed} frozen={frozen} grid={tickStep} />}
           <div
             className="waterfall"
             hidden={!rig.scope}
             onClick={e => {
               const r = e.currentTarget.getBoundingClientRect()
-              goTo(clampVfo(plan, plan.lo + ((e.clientX - r.left) / r.width) * span))
+              goTo(clampVfo(plan, view.lo + ((e.clientX - r.left) / r.width) * view.span))
             }}
           >
             <canvas ref={scope} className="scope" width={WF_W * 2} height={SCOPE_H} />
             <canvas ref={canvas} width={WF_W} height={WF_H} />
-            <div className="pass" style={{ left: pct(passLo), width: `${(width / span) * 100}%` }} />
+            <div className={`pass ${rit === null ? '' : 'rit'}`} style={{ left: pct(passLo), width: `${(width / view.span) * 100}%` }} />
+            {rigName === 'IC-7300' && (
+              <>
+                {ticks.map(([f]) => (
+                  <i key={f} style={{ left: pct(f) }} />
+                ))}
+                <span className="edge">{centred ? `-${cfg.span / 1000}k` : fmt(plan.lo).slice(0, -3)}</span>
+                <span className="edge right">{centred ? `+${cfg.span / 1000}k` : fmt(plan.hi).slice(0, -3)}</span>
+              </>
+            )}
             <div className="vfo" style={{ left: pct(vfo) }} />
           </div>
-          <div className="ticks" hidden={!rig.scope}>
-            {Array.from({ length: Math.floor(span / tickStep) + 1 }, (_, i) => plan.lo + i * tickStep).map(f => (
+          <div className={`ticks ${centred ? 'centred' : ''}`} hidden={!rig.scope}>
+            {ticks.map(([f, label]) => (
               <span key={f} style={{ left: pct(f) }}>
-                {fmt(f).slice(0, -3)}
+                {label}
               </span>
             ))}
           </div>
-          {!Face && rx}
+          {(!Face || rig.scope) && rx}
+          {rigName === 'IC-7300' && (
+            <ScopeKeys
+              fixed={cfg.fixed}
+              frozen={frozen}
+              onSpan={() => setCfg({ ...cfg, span: SPANS[(SPANS.indexOf(cfg.span) + 1) % SPANS.length] })}
+              onHold={() => setFrozen(!frozen)}
+              onFixed={() => setCfg({ ...cfg, fixed: !cfg.fixed })}
+              onExpand={() => setCfg({ ...cfg, expanded: !cfg.expanded })}
+            />
+          )}
         </div>
         <div className="tx">
           TX <span><span>{tx ? <Prosigns text={tx} /> : '…'}</span></span>

@@ -1,4 +1,6 @@
-import type { ReactNode, RefObject } from 'react'
+import type { CSSProperties, ReactNode, RefObject } from 'react'
+
+export type Knob = 'af' | 'fil' | 'pwr' | 'kyr' | 'pitch'
 
 type Face = {
   freq: ReactNode
@@ -8,8 +10,14 @@ type Face = {
   rit: number | null
   utc: Date
   fullQsk: boolean
-  knob: string | null // what the wheel is turning, and its value
-  onKnob: (k: 'fil' | 'pwr' | 'kyr') => void
+  knob: Knob | null // what the wheel is turning instead of the VFO
+  shows: string | null // the same, as the KX2 writes it
+  wheel: string // what the wheel does otherwise: its tuning step, or RIT
+  watts: number
+  wpm: number
+  pitch: number
+  expanded: boolean
+  onKnob: (k: Knob) => void
   onText: () => void
 }
 
@@ -113,7 +121,7 @@ const ticks = (x: number, n: number, y: number, dir: 1 | -1, long: number[]) =>
   `M${x} ${y}h${(n - 1) * BAR}` + Array.from({ length: n }, (_, i) => `M${x + i * BAR} ${y}v${dir * (long.includes(i) ? 15 : 9)}`).join('')
 
 /** Drawn in the units of the LCD picture in the owner's manual, 1515 x 380. */
-export const Kx2 = ({ freq, rx, bar, width, rit, utc, fullQsk, knob, onKnob, onText }: Face) => {
+export const Kx2 = ({ freq, rx, bar, width, rit, utc, fullQsk, shows, onKnob, onText }: Face) => {
   const half = 34 + width * 0.17 // of the filter's base
   const shape = `M${268 - half} 318L${280 - half} 264H${256 + half}L${268 + half} 318Z`
   return (
@@ -158,7 +166,7 @@ export const Kx2 = ({ freq, rx, bar, width, rit, utc, fullQsk, knob, onKnob, onT
         <div className="bar" ref={bar} />
       </div>
       {freq}
-      <div className="vfo-b">{knob ?? (rx || (rit === null ? utc.toISOString().slice(11, 16) : `${rit < 0 ? '' : '+'}${rit}`))}</div>
+      <div className="vfo-b">{shows ?? (rx || (rit === null ? utc.toISOString().slice(11, 16) : `${rit < 0 ? '' : '+'}${rit}`))}</div>
       <button className="touch fil" title="Filter width: click, then turn the wheel" aria-label="Turn filter width" onClick={() => onKnob('fil')} />
       <button className="touch pwr" title="Power: click, then turn the wheel" aria-label="Turn power" onClick={() => onKnob('pwr')} />
       <button className="touch kyr" title="Keyer speed: click, then turn the wheel" aria-label="Turn keyer speed" onClick={() => onKnob('kyr')} />
@@ -166,3 +174,95 @@ export const Kx2 = ({ freq, rx, bar, width, rit, utc, fullQsk, knob, onKnob, onT
     </>
   )
 }
+
+/** The IC-7300's touch screen above its scope: small digits over a tall scope, or (not expanded) the other way round. */
+export const Ic7300 = ({ freq, bar, width, rit, utc, fullQsk, knob, wheel, watts, wpm, pitch, expanded, onKnob }: Face) => {
+  const multi: [Knob, string, string, number][] = [
+    ['pwr', 'RF POWER', `${watts} W`, watts / 100],
+    ['kyr', 'KEY SPEED', `${wpm} WPM`, (wpm - 5) / 55],
+    ['pitch', 'CW PITCH', `${pitch} Hz`, (pitch - 300) / 600],
+  ]
+  return (
+    <div className={`top ${expanded ? '' : 'normal'}`}>
+      <span className="tx-icon">TX</span>
+      <span className="touch mode">CW</span>
+      <Passband width={width} />
+      {knob === 'fil' && <span className="bw">BW {width}</span>}
+      <button className="touch fil" title="Filter width: click, then turn the wheel" aria-label="FIL2: turn filter width" onClick={() => onKnob('fil')}>
+        FIL2
+      </button>
+      <span className="clock">{utc.toISOString().slice(11, 16)}</span>
+      <button className="wheel" title="What the wheel turns. Click for the MULTI menu" aria-label={`MULTI menu, wheel turns ${wheel}`} onClick={() => onKnob('pwr')}>
+        {wheel}
+      </button>
+      <span className="vfo-name">VFO A</span>
+      {rit !== null && <span className="rit-value">{`RIT ${rit < 0 ? '-' : '+'}${(Math.abs(rit) / 1000).toFixed(2)}`}</span>}
+      {freq}
+      <span className="agc">{fullQsk ? 'F-BKIN' : 'BKIN'} AGC-F</span>
+      <div className="meter" aria-label={METER}>
+        <span className="name">{expanded ? 'S/Po' : 'S'}</span>
+        {(
+          [['1', 4], ['3', 16.25], ['5', 28.5], ['7', 40.75], ['9', 53], ['+20', 68.7], ['+40', 84.3], ['+60dB', 100]] as const
+        ).map(([l, x]) => (
+          <span key={l} className={x > 53 ? 'over' : ''} style={{ left: `${x}%` }}>
+            {expanded && !['1', '5', '9'].includes(l) ? '·' : l}
+          </span>
+        ))}
+        <div className="rail">
+          <div className="bar" ref={bar} />
+        </div>
+        {!expanded && (
+          <>
+            <span className="name po-row">Po</span>
+            {(
+              [['0', 0], ['25', 26], ['50', 54], ['100%', 98]] as const
+            ).map(([l, x]) => (
+              <span key={l} className="po-row" style={{ left: `${x}%` }}>
+                {l}
+              </span>
+            ))}
+          </>
+        )}
+      </div>
+      {multi.some(([k]) => k === knob) && (
+        <div className="multi">
+          {multi.map(([k, name, value, level]) => (
+            <button key={k} className={k === knob ? 'active' : ''} aria-pressed={k === knob} onClick={() => k !== knob && onKnob(k)}>
+              {name}
+              <i style={{ '--fill': `${Math.min(1, level) * 100}%` } as CSSProperties} />
+              {value}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+export const ScopeBar = ({ fixed, frozen, grid }: { fixed: boolean; frozen: boolean; grid: number }) => (
+  <div className="scope-bar">
+    <span className={frozen ? 'held' : ''}>HOLD</span>
+    <span className="speed">▸▸▸</span>
+    <span className="title">SPECTRUM SCOPE</span>
+    <span className="mode-icon">{fixed ? 'FIX' : 'CENTER'}</span>
+    <span>Grid</span>
+    <span>{grid / 1000}k/10dB</span>
+  </div>
+)
+
+export const ScopeKeys = ({ fixed, frozen, onSpan, onHold, onFixed, onExpand }: { fixed: boolean; frozen: boolean; onSpan: () => void; onHold: () => void; onFixed: () => void; onExpand: () => void }) => (
+  <div className="scope-keys">
+    <button onClick={onSpan} disabled={fixed} title={fixed ? 'Only in CENTER mode' : 'How much of the band the scope shows'}>
+      SPAN
+    </button>
+    <button onClick={onHold} aria-pressed={frozen} title="Freeze the scope">
+      HOLD
+    </button>
+    <button onClick={onFixed} title="Centred on your frequency, or the whole band">
+      CENT/FIX
+    </button>
+    <button onClick={onExpand} title="Bigger scope or bigger digits">
+      EXPD/SET
+    </button>
+  </div>
+)

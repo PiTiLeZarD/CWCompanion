@@ -31,7 +31,11 @@ const wide = {
 
 export const RIGS: Record<string, Rig> = {
   Standard: { css: '', scope: true, band: 'CW band', filter: 'Filter', power: 'Power', af: 'AF', tune: ['Auto', 'Tune'], rit: 'RIT', ...wide },
-  'IC-7300': { css: 'ic7300', scope: true, band: 'BAND', filter: 'FILTER', power: 'RF POWER', af: 'AF', tune: ['AUTO', 'TUNE'], rit: 'RIT', ...wide },
+  'IC-7300': {
+    css: 'ic7300', scope: true, band: 'BAND', filter: 'FILTER', power: 'RF POWER', af: 'AF', tune: ['AUTO', 'TUNE'], rit: 'RIT',
+    sPos: scale(100, [S(0), 0], [S(1), 4], [S(9), 53], [S(9) + 60, 100]),
+    poPos: scale(100, [0, 0], [25, 26], [50, 54], [100, 98]),
+  },
   'IC-7100': {
     css: 'mono ic7100', scope: false, band: 'BAND', filter: 'FILTER', power: 'RF PWR', af: 'AF', tune: ['AUTO', 'TUNE'], rit: 'RIT',
     sPos: scale(120, [S(0), 0], [S(1), 3], [S(9), 63], [S(9) + 20, 78], [S(9) + 60, 114]),

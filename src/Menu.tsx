@@ -1,8 +1,9 @@
 import { useId, type ReactNode } from 'react'
 
 /** A soft key that opens a panel under it. The browser's popover handles outside clicks and Esc. */
-export function Menu({ label, value, onToggle, children }: { label: string; value: ReactNode; onToggle?: (open: boolean) => void; children: ReactNode }) {
-  const id = useId()
+export function Menu({ id: given, label, value, onToggle, children }: { id?: string; label: string; value: ReactNode; onToggle?: (open: boolean) => void; children: ReactNode }) {
+  const own = useId()
+  const id = given ?? own
   return (
     <>
       <button className="softkey" popoverTarget={id}>
@@ -17,9 +18,9 @@ export function Menu({ label, value, onToggle, children }: { label: string; valu
 }
 
 /** A soft key whose panel picks one of a few values, then closes. */
-export function PickMenu<T extends string | number>({ label, value, options, unit = '', onPick, onToggle, children }: { label: string; value: T; options: T[]; unit?: string; onPick: (v: T) => void; onToggle?: (open: boolean) => void; children?: ReactNode }) {
+export function PickMenu<T extends string | number>({ id, label, value, options, unit = '', onPick, onToggle, children }: { id?: string; label: string; value: T; options: T[]; unit?: string; onPick: (v: T) => void; onToggle?: (open: boolean) => void; children?: ReactNode }) {
   return (
-    <Menu label={label} value={value + unit} onToggle={onToggle}>
+    <Menu id={id} label={label} value={value + unit} onToggle={onToggle}>
       {options.map(o => (
         <button
           key={o}

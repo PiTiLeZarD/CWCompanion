@@ -627,11 +627,11 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
       apply()
     },
     /** Everything on the band between t0 and t1 (audio clock), added to a waterfall row of power per pixel relative to the noise. */
-    paint(pow: Float64Array, t0: number, t1: number, binDbm: number) {
+    paint(pow: Float64Array, t0: number, t1: number, binDbm: number, view: { lo: number; span: number }) {
       const W = pow.length
-      const hzPx = span / W
+      const hzPx = view.span / W
       const add = (f: number, dbm: number, marks?: Mark[]) => {
-        const x = Math.round(((f - plan.lo) / span) * W)
+        const x = Math.round((f - view.lo) / hzPx)
         if (x < 0 || x >= W) return
         const p = 10 ** ((dbm - binDbm) / 10)
         pow[x] += p
@@ -653,11 +653,11 @@ export function startBand(plan: BandPlan, world: World, rx: Rx, onQso: (q: Qso) 
         const c = chirp
         const f0 = Math.max(plan.lo, plan.lo + c.rate * (t0 - c.t0))
         const f1 = Math.min(plan.hi, plan.lo + c.rate * (t1 - c.t0))
-        for (let f = f0; f <= f1; f += span / W) add(f, c.dbm) // a slanted line as it sweeps through
+        for (let f = f0; f <= f1; f += hzPx) add(f, c.dbm) // a slanted line as it sweeps through
       }
       if (oth.on)
-        for (let x = Math.round(((oth.lo - plan.lo) / span) * W); x <= ((oth.hi - plan.lo) / span) * W; x++)
-          if (x >= 0 && x < W) pow[x] += 10 ** (oth.db / 10) * oth.duty * -Math.log(1 - Math.random())
+        for (let x = Math.max(0, Math.round((oth.lo - view.lo) / hzPx)); x < W && x <= (oth.hi - view.lo) / hzPx; x++)
+          pow[x] += 10 ** (oth.db / 10) * oth.duty * -Math.log(1 - Math.random())
       // a static crash lights up the whole row
       const crash = Math.max(...crashes.filter(([a, b]) => a < t1 && b > t0).map(c => c[2]))
       if (crash > -Infinity) for (let x = 0; x < W; x++) pow[x] += 10 ** (crash / 10) * -Math.log(1 - Math.random())
